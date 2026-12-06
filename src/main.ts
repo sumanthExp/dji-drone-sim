@@ -1,0 +1,658 @@
+import * as THREE from 'three';
+import './styles.css';
+import { SoundEngine } from './audio/SoundEngine';
+import { CinematicCoach, CinematicLessonId } from './course/CinematicCoach';
+import { CourseManager } from './course/CourseManager';
+import { ControllerManager } from './input/ControllerManager';
+import { DronePhysics } from './physics/DronePhysics';
+import { DRONE_PROFILES } from './physics/DroneProfiles';
+import { CameraMode, EnvironmentSettings, FlightMode, NdFilterType, ScenarioId } from './types';
+import { CalibrationModal } from './ui/CalibrationModal';
+import { CineAcademyModal } from './ui/CineAcademyModal';
+import { HudController } from './ui/HudController';
+import { DroneModel } from './world/DroneModel';
+import { ParticleEffects } from './world/ParticleEffects';
+import { PeopleSystem } from './world/PeopleSystem';
+import { BuiltScenario, SceneBuilder } from './world/SceneBuilder';
+import {
+  computeCameraExposure,
+  ND_LABELS,
+  RainSystem,
+  SnowSystem,
+  WEATHER_LABELS,
+} from './world/WeatherAndOptics';
+
+const ENV_STORAGE_KEY = 'dji_drone_sim_env_v5';
+
+function loadEnvSettings(): EnvironmentSettings {
+  const defaults: EnvironmentSettings = {
+    droneProfile: 'avata2',
+    timeOfDay: 'golden',
+    weather: 'partly_cloudy',
+    ambientTempC: 21,
+    ndFilter: 'nd8',
+    windSpeed: 2.0,
+    windDirectionDeg: 45,
+    windGusts: true,
+    fpvCameraTiltDeg: 20,
+    batterySimulation: true,
+    requireCscArm: true,
+    showArtificialHorizon: true,
+    showRuleOfThirds: true,
+    showStickOverlay: true,
+    showFlightTrail: false,
+    soundEnabled: true,
+    soundVolume: 0.65,
+  };
+  try {
+    const raw = localStorage.getItem(ENV_STORAGE_KEY);
+    if (raw) return { ...defaults, ...(JSON.parse(raw) as Partial<EnvironmentSettings>) };
+  } catch {
+    // Ignore
+  }
+  return defaults;
+}
+
+class DroneSimulatorApp {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly sceneBuilder: SceneBuilder;
+  private readonly droneModel: DroneModel;
+  private readonly particles: ParticleEffects;
+  private readonly people: PeopleSystem;
+  private readonly rain: RainSystem;
+  private readonly snow: SnowSystem;
+  private readonly physics: DronePhysics;
+  private readonly controller: ControllerManager;
+  private readonly course: CourseManager;
+  private readonly cineCoach: CinematicCoach;
+  private readonly sound: SoundEngine;
+  private readonly hud: HudController;
+  private readonly calModal: CalibrationModal;
+  private readonly cineModal: CineAcademyModal;
+
+  private env: EnvironmentSettings;
+  private cameraMode: CameraMode = 'chase';
+  private paused = false;
+  private activeScenario!: BuiltScenario;
+
+  private chaseCamPos = new THREE.Vector3(0, 2.2, 4.0);
+  private chaseLookTarget = new THREE.Vector3(0, 0.5, 0);
+  private smoothYaw = 0;
+
+  private lastTime = performance.now();
+  private elapsedSec = 0;
+
+  private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpTiltQuat = new THREE.Quaternion();
+  private readonly tmpProj = new THREE.Vector3();
+
+  constructor() {
+    const canvas = document.getElementById('sim-canvas') as HTMLCanvasElement;
+    this.canvas = canvas;
+    const hudRoot = document.getElementById('hud-root') as HTMLElement;
+    const modalRoot = document.getElementById('modal-root') as HTMLElement;
+
+    this.env = loadEnvSettings();
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.08, 950);
+
+    this.sceneBuilder = new SceneBuilder(this.scene, this.env.timeOfDay, this.env.weather);
+    this.droneModel = new DroneModel(this.scene, this.sceneBuilder.getTextures().carbonMap);
+    this.particles = new ParticleEffects(this.scene);
+    this.people = new PeopleSystem(this.scene);
+    this.rain = new RainSystem(this.scene);
+    this.snow = new SnowSystem(this.scene);
+    this.physics = new DronePhysics(undefined, this.env.droneProfile);
+    this.controller = new ControllerManager();
+    this.course = new CourseManager();
+    this.cineCoach = new CinematicCoach(this.scene);
+    this.sound = new SoundEngine();
+    this.calModal = new CalibrationModal(modalRoot, this.controller);
+    this.cineModal = new CineAcademyModal(modalRoot, {
+      onSelectLesson: (id) => this.startCinematicLesson(id),
+      onStopLesson: () => {
+        this.cineCoach.stop();
+        this.hud.showToast('FREE FLIGHT', 'Exited Cinematic Shot Coach');
+      },
+    });
+
+    this.hud = new HudController(hudRoot, this.env, {
+      onFlightMode: (mode) => this.setFlightMode(mode),
+      onCameraMode: (cam) => this.setCameraMode(cam),
+      onScenario: (sc) => this.loadScenario(sc),
+      onToggleRTH: () => {
+        const started = this.physics.toggleRTH();
+        if (started) {
+          this.hud.showToast('RETURN TO HOME', 'Climbing to safe altitude (26m)');
+        }
+      },
+      onReset: () => this.resetDrone(),
+      onArmMotors: () => {
+        this.sound.unlock();
+        if (this.physics.armMotors()) {
+          this.sound.playArmChime();
+          this.hud.showToast('MOTORS STARTED', 'Push Left Stick UP to take off & climb');
+        }
+      },
+      onTurtleFlip: () => {
+        if (this.physics.turtleFlip()) {
+          this.hud.showToast('TURTLE MODE', 'Flipped upright — ready to fly!');
+        }
+      },
+      onQuickFlip: () => {
+        if (this.physics.triggerQuickTrick('frontflip')) {
+          this.hud.showToast('360° FLIP!', 'Switch to ACRO (4) for free manual flips on sticks');
+        } else {
+          this.hud.showToast('CLIMB HIGHER TO FLIP', 'Climb above 2m (or switch to ACRO mode for free flips)');
+        }
+      },
+      onTogglePause: () => {
+        this.paused = !this.paused;
+      },
+      onOpenCalibration: () => {
+        if (this.cineModal.getIsOpen()) this.cineModal.close();
+        this.calModal.open();
+      },
+      onOpenCineAcademy: () => {
+        if (this.calModal.getIsOpen()) this.calModal.close();
+        this.cineModal.open(this.cineCoach.getState());
+      },
+      onRestartCineLesson: () => {
+        const active = this.cineCoach.getActiveLesson();
+        if (active) this.startCinematicLesson(active.id);
+      },
+      onNextCineLesson: () => {
+        const nextId = this.cineCoach.getNextLessonId();
+        if (nextId) this.startCinematicLesson(nextId);
+      },
+      onExitCineLesson: () => {
+        this.cineCoach.stop();
+        this.hud.showToast('FREE FLIGHT', 'Exited Cinematic Shot Coach');
+      },
+      onEnvChanged: (nextEnv) => {
+        const todOrWeatherChanged =
+          nextEnv.timeOfDay !== this.env.timeOfDay || nextEnv.weather !== this.env.weather;
+        const weatherChanged = nextEnv.weather !== this.env.weather;
+        const ndChanged = nextEnv.ndFilter !== this.env.ndFilter;
+        const profileChanged = nextEnv.droneProfile !== this.env.droneProfile;
+        this.env = nextEnv;
+        if (todOrWeatherChanged) {
+          this.sceneBuilder.setTimeOfDay(this.env.timeOfDay, this.env.weather);
+        }
+        if (weatherChanged) {
+          // Bump wind naturally in rain, calm slightly in sunny weather if default
+          const exp = computeCameraExposure(this.env.weather, this.env.ndFilter);
+          this.hud.showToast(
+            WEATHER_LABELS[this.env.weather],
+            `Recommended filter: ${ND_LABELS[exp.recommendedNd]} · Current: ${exp.evLabel}`
+          );
+        } else if (ndChanged) {
+          const exp = computeCameraExposure(this.env.weather, this.env.ndFilter);
+          this.hud.showToast(
+            `FILTER: ${exp.ndLabel}`,
+            `${exp.evLabel} · Shutter ${exp.shutterLabel}`
+          );
+        }
+        if (profileChanged) {
+          this.physics.setProfile(this.env.droneProfile);
+          const spec = DRONE_PROFILES[this.env.droneProfile];
+          this.hud.showToast(spec.name, spec.summary);
+        }
+        try {
+          localStorage.setItem(ENV_STORAGE_KEY, JSON.stringify(this.env));
+        } catch {
+          // Ignore
+        }
+      },
+    });
+
+    this.loadScenario('park');
+
+    // Unlock Web Audio on first user gesture
+    const unlockAudio = () => this.sound.unlock();
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
+    window.addEventListener('resize', () => this.onResize());
+
+    this.animate();
+  }
+
+  private onResize(): void {
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  private loadScenario(scenario: ScenarioId, keepCineLesson = false): void {
+    if (!keepCineLesson && this.cineCoach.isActive()) {
+      this.cineCoach.stop();
+    }
+    this.activeScenario = this.sceneBuilder.buildScenario(scenario);
+    this.people.populateForScenario(scenario);
+    this.course.configure(scenario, this.activeScenario.gates, this.activeScenario.pads);
+    this.resetDrone();
+
+    const names: Record<ScenarioId, string> = {
+      park: 'Training Park & Precision Pads',
+      racing: 'FPV Racing Circuit (10 Gates)',
+      technical: 'Pro 3D Technical Course (16 Gates · Up/Down/Sideways)',
+      cinematic: 'Cinematic Orbit & Obstacle Alley',
+    };
+    if (!keepCineLesson) {
+      this.hud.showToast(names[scenario], 'Ready for takeoff');
+    }
+  }
+
+  private startCinematicLesson(lessonId: CinematicLessonId): void {
+    if (this.activeScenario.scenario !== 'cinematic') {
+      this.loadScenario('cinematic', true);
+    }
+    const lesson = this.cineCoach.startLesson(lessonId);
+    this.physics.setFlightMode('cine');
+    this.physics.teleportToPose(lesson.startPosition, lesson.startYawRad, lesson.startGimbalDeg);
+    this.droneModel.clearTrail();
+    this.cameraMode = 'fpv';
+    this.env.showRuleOfThirds = true;
+    this.smoothYaw = lesson.startYawRad;
+    this.hud.showToast(lesson.title, lesson.stickTip);
+  }
+
+  private setFlightMode(mode: FlightMode): void {
+    this.physics.setFlightMode(mode, this.env.fpvCameraTiltDeg);
+    // When switching to Acro, FPV camera feels most natural; allow user to override anytime
+    if (mode === 'acro' && this.cameraMode === 'los') {
+      this.cameraMode = 'fpv';
+    }
+    const labels: Record<FlightMode, [string, string]> = {
+      cine: ['CINE MODE', 'Ultra-smooth stabilized camera flight · Max 6 m/s'],
+      normal: ['NORMAL MODE', 'GPS hover hold & smooth braking · Max 15 m/s'],
+      sport: ['SPORT MODE', 'High-speed stabilized flight · Max 27 m/s'],
+      acro: ['ACRO / MANUAL MODE', 'Full 6-DOF FPV manual rate control · No self-leveling'],
+    };
+    this.hud.showToast(labels[mode][0], labels[mode][1]);
+  }
+
+  private setCameraMode(cam: CameraMode): void {
+    this.cameraMode = cam;
+    const labels: Record<CameraMode, string> = {
+      fpv: 'FPV / Drone Camera View',
+      chase: '3rd-Person Chase View',
+      los: 'Line-of-Sight Ground Pilot View',
+    };
+    this.hud.showToast(labels[cam], 'Press C anytime to cycle views');
+  }
+
+  private cycleCameraMode(): void {
+    const order: CameraMode[] = ['fpv', 'chase', 'los'];
+    const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
+    this.setCameraMode(next);
+  }
+
+  private resetDrone(): void {
+    const activeLesson = this.cineCoach.getActiveLesson();
+    if (activeLesson) {
+      const lesson = this.cineCoach.startLesson(activeLesson.id);
+      this.physics.teleportToPose(lesson.startPosition, lesson.startYawRad, lesson.startGimbalDeg);
+      this.droneModel.clearTrail();
+      this.smoothYaw = lesson.startYawRad;
+      return;
+    }
+
+    this.physics.reset(this.activeScenario.homePosition, true, !this.env.requireCscArm);
+    this.controller.resetKeyboardThrottle();
+    this.droneModel.clearTrail();
+    this.particles.clear();
+    this.course.resetRun();
+    this.smoothYaw = 0;
+    this.chaseCamPos.set(
+      this.activeScenario.homePosition.x,
+      this.activeScenario.homePosition.y + 1.8,
+      this.activeScenario.homePosition.z + 3.8
+    );
+    this.chaseLookTarget.copy(this.physics.state.position);
+  }
+
+  private updateCamera(dt: number): void {
+    const s = this.physics.state;
+
+    if (this.cameraMode === 'fpv') {
+      const speed = s.velocity.length();
+      const speedFovBoost =
+        s.flightMode === 'acro'
+          ? Math.min(14, speed * 0.42)
+          : s.flightMode === 'sport'
+            ? Math.min(7, speed * 0.22)
+            : 0;
+      const targetFov = (s.flightMode === 'acro' ? 94 : 76) + speedFovBoost;
+      if (Math.abs(this.camera.fov - targetFov) > 0.15) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 7));
+        this.camera.updateProjectionMatrix();
+      }
+
+      // Mount camera at front nose/gimbal
+      this.tmpVec.set(0, 0.01, -0.18).applyQuaternion(s.quaternion);
+      this.camera.position.copy(s.position).add(this.tmpVec);
+
+      if (s.flightMode === 'acro' || s.crashed || this.physics.isPerformingTrick()) {
+        // Rigidly mounted FPV goggles camera with configured uptilt + realistic propwash micro-shake
+        const shakeAmt =
+          s.flightMode === 'acro' && !s.grounded
+            ? this.physics.propwashIntensity * 0.014 + Math.min(0.005, speed * 0.00015)
+            : 0;
+        const shakePitch = shakeAmt * Math.sin(this.elapsedSec * 53);
+        const shakeRoll = shakeAmt * Math.cos(this.elapsedSec * 47);
+        this.tmpTiltQuat.setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(
+              s.crashed || this.physics.isPerformingTrick() ? 0 : s.gimbalPitchDeg
+            ) + shakePitch,
+            0,
+            shakeRoll,
+            'YXZ'
+          )
+        );
+        this.camera.quaternion.copy(s.quaternion).multiply(this.tmpTiltQuat);
+      } else {
+        // 3-axis stabilized DJI camera gimbal (horizon-locked, smooth yaw + gimbal pitch!)
+        this.tmpEuler.setFromQuaternion(s.quaternion, 'YXZ');
+        const gimbalPitchRad = THREE.MathUtils.degToRad(s.gimbalPitchDeg);
+        this.tmpQuat.setFromEuler(new THREE.Euler(gimbalPitchRad, this.tmpEuler.y, 0, 'YXZ'));
+        this.camera.quaternion.slerp(this.tmpQuat, 1 - Math.exp(-dt * 24));
+      }
+    } else if (this.cameraMode === 'chase') {
+      const targetFov = 72;
+      if (Math.abs(this.camera.fov - targetFov) > 0.2) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 8));
+        this.camera.updateProjectionMatrix();
+      }
+
+      // Follow behind horizontal heading smoothly — hold heading steady while flipping/inverted!
+      const droneUp = new THREE.Vector3(0, 1, 0).applyQuaternion(s.quaternion);
+      this.tmpVec.set(0, 0, -1).applyQuaternion(s.quaternion);
+      const horizLen = Math.hypot(this.tmpVec.x, this.tmpVec.z);
+      if (droneUp.y > 0.35 && horizLen > 0.45) {
+        const heading = Math.atan2(-this.tmpVec.x, -this.tmpVec.z);
+        const diff = Math.atan2(Math.sin(heading - this.smoothYaw), Math.cos(heading - this.smoothYaw));
+        this.smoothYaw += diff * (1 - Math.exp(-dt * 7.5));
+      }
+
+      const backDist = s.flightMode === 'acro' ? 2.6 : 3.2;
+      const desiredCamPos = new THREE.Vector3(
+        s.position.x + Math.sin(this.smoothYaw) * backDist,
+        Math.max(0.45, s.position.y + 1.25),
+        s.position.z + Math.cos(this.smoothYaw) * backDist
+      );
+      this.chaseCamPos.lerp(desiredCamPos, 1 - Math.exp(-dt * 9.5));
+      this.camera.position.copy(this.chaseCamPos);
+
+      const lookAhead = new THREE.Vector3(
+        s.position.x - Math.sin(this.smoothYaw) * 2.5,
+        s.position.y + 0.15,
+        s.position.z - Math.cos(this.smoothYaw) * 2.5
+      );
+      this.chaseLookTarget.lerp(lookAhead, 1 - Math.exp(-dt * 12));
+      this.camera.lookAt(this.chaseLookTarget);
+    } else {
+      // LOS (Line-of-Sight) Ground Pilot standing 7.5m behind Home Pad
+      const pilotPos = new THREE.Vector3(
+        this.activeScenario.homePosition.x,
+        1.75,
+        this.activeScenario.homePosition.z + 7.5
+      );
+      this.camera.position.copy(pilotPos);
+      this.camera.lookAt(s.position);
+
+      // Gentle optical zoom when drone flies far away so LOS remains visible
+      const dist = pilotPos.distanceTo(s.position);
+      const targetFov = THREE.MathUtils.clamp(68 - (dist - 15) * 0.42, 26, 68);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 6));
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private computeCineSubjectScreenPos(): { x: number; y: number; visible: boolean } | null {
+    const lesson = this.cineCoach.getActiveLesson();
+    if (!lesson) return null;
+    this.tmpProj.copy(lesson.subjectPosition).project(this.camera);
+    if (this.tmpProj.z >= 1.0) return { x: 0, y: 0, visible: false };
+    const x = (this.tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-this.tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+    const visible = x >= 0 && x <= window.innerWidth && y >= 0 && y <= window.innerHeight;
+    return { x, y, visible };
+  }
+
+  private computeGateWaypoint(): {
+    x: number;
+    y: number;
+    visible: boolean;
+    distance: number;
+    label: string;
+  } | null {
+    const gate = this.course.getActiveGate();
+    if (!gate) return null;
+
+    const dist = this.physics.state.position.distanceTo(gate.position);
+    this.tmpProj.copy(gate.position);
+    const isHoriz = Math.abs(gate.pitchX ?? 0) > 0.7;
+    if (!isHoriz) {
+      this.tmpProj.y += gate.height * 0.5 + 1.2;
+    }
+    this.tmpProj.project(this.camera);
+
+    const inFront = this.tmpProj.z < 1.0;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    let sx = (this.tmpProj.x * 0.5 + 0.5) * w;
+    let sy = (-this.tmpProj.y * 0.5 + 0.5) * h;
+
+    if (!inFront) {
+      sx = w - sx;
+      sy = h - 70;
+    }
+
+    const pad = 42;
+    sx = THREE.MathUtils.clamp(sx, pad, w - pad);
+    sy = THREE.MathUtils.clamp(sy, 78, h - 108);
+
+    const tagText = gate.tag ? ` ${gate.tag}` : '';
+    return {
+      x: sx,
+      y: sy,
+      visible: true,
+      distance: dist,
+      label: `G${gate.id + 1}${tagText}`,
+    };
+  }
+
+  private animate = (): void => {
+    requestAnimationFrame(this.animate);
+
+    const now = performance.now();
+    const dt = Math.min((now - this.lastTime) / 1000, 0.05);
+    this.lastTime = now;
+
+    // Poll controller / keyboard every frame
+    const { input, actions, gamepad } = this.controller.poll(dt, this.physics.state.flightMode);
+
+    // Unlock audio when a DJI controller stick moves
+    if (gamepad.connected && Math.abs(input.throttleRaw) > 0.2) {
+      this.sound.unlock();
+    }
+
+    // Update live calibration modal if open
+    if (this.calModal.getIsOpen()) {
+      this.calModal.updateLive(gamepad);
+    }
+
+    // Handle discrete actions
+    if (actions.pause) this.paused = !this.paused;
+    if (actions.reset) this.resetDrone();
+    if (actions.armToggle && !this.physics.state.armed && !this.physics.state.crashed) {
+      this.sound.unlock();
+      if (this.physics.armMotors()) {
+        this.sound.playArmChime();
+        this.hud.showToast('MOTORS STARTED', 'Push Left Stick UP to take off & climb');
+      }
+    }
+    if (actions.turtleFlip && this.physics.turtleFlip()) {
+      this.hud.showToast('TURTLE MODE', 'Flipped upright — ready to fly!');
+    }
+    if (actions.quickFlip) {
+      if (this.physics.triggerQuickTrick(actions.quickFlip)) {
+        const names = {
+          frontflip: 'FRONTFLIP!',
+          backflip: 'BACKFLIP!',
+          roll_left: 'BARREL ROLL LEFT!',
+          roll_right: 'BARREL ROLL!',
+        };
+        this.hud.showToast(names[actions.quickFlip], 'Use ACRO (4) for free manual stick flips');
+      } else {
+        this.hud.showToast('CLIMB ABOVE 2m TO FLIP', 'Need altitude clearance first');
+      }
+    }
+    if (actions.rth) this.physics.toggleRTH();
+    if (actions.cameraToggle) this.cycleCameraMode();
+    if (actions.gimbalSnap) {
+      const deg = this.physics.snapGimbalAngle();
+      this.hud.showToast(`CAMERA ANGLE ${deg > 0 ? '+' : ''}${deg}°`, 'Scroll Gimbal Dial or Q/E for fine tilt');
+    }
+    if (actions.cycleNdFilter) {
+      const order: NdFilterType[] = ['none', 'nd8', 'nd16', 'nd32', 'nd64'];
+      this.env.ndFilter = order[(order.indexOf(this.env.ndFilter) + 1) % order.length];
+      const exp = computeCameraExposure(this.env.weather, this.env.ndFilter);
+      this.hud.showToast(`FILTER: ${exp.ndLabel}`, `${exp.evLabel} · Shutter ${exp.shutterLabel}`);
+    }
+    if (actions.modeSelect) this.setFlightMode(actions.modeSelect);
+
+    // Step physics & course when active (pause simulation while calibration or academy modal is open)
+    const simRunning = !this.paused && !this.calModal.getIsOpen() && !this.cineModal.getIsOpen();
+    if (simRunning) {
+      this.elapsedSec += dt;
+      const stepRes = this.physics.step(
+        dt,
+        input,
+        this.env,
+        this.controller.getConfig().acroRates,
+        this.activeScenario.obstacles,
+        actions.brakePressed
+      );
+
+      if (stepRes.justArmed) {
+        this.sound.unlock();
+        this.sound.playArmChime();
+        this.hud.showToast('ROTORS ACTIVE', 'Push Left Stick UP to take off & climb');
+      }
+      if (stepRes.justDisarmed) {
+        this.sound.playDisarmChime();
+        this.hud.showToast('MOTORS STOPPED', 'Hold sticks DOWN & IN (↘ ↙) to restart');
+      }
+      if (stepRes.justCrashed) {
+        this.sound.playCrash();
+        this.particles.emitCrashBurst(this.physics.state.position);
+      }
+
+      const courseEvents = this.course.update(
+        dt,
+        this.physics.state.position,
+        stepRes.justLanded,
+        stepRes.landingVerticalSpeed
+      );
+      for (const ev of courseEvents) {
+        this.hud.showToast(ev.title, ev.subtitle);
+        if (ev.type === 'gate_passed') this.sound.playGateChime(ev.gateIndex ?? 1);
+        else if (ev.type === 'lap_complete') this.sound.playLapFanfare();
+        else if (ev.type === 'landing_scored') this.sound.playLandingSuccess(ev.score ?? 80);
+      }
+    }
+
+    // Update 3D drone model, world animations, camera, audio, and HUD
+    this.droneModel.update(
+      this.physics.state,
+      simRunning ? dt : 0,
+      this.env.showFlightTrail,
+      this.cameraMode !== 'fpv'
+    );
+
+    const courseStatus = this.course.getStatus();
+    this.sceneBuilder.updateVisuals(
+      simRunning ? dt : 0,
+      this.elapsedSec,
+      courseStatus.activeGateIndex,
+      this.physics.state.windVector
+    );
+    this.particles.update(simRunning ? dt : 0, this.physics.state);
+    const peopleStatus = this.people.update(simRunning ? dt : 0, this.physics.state.position);
+
+    this.updateCamera(dt);
+
+    // Optical ND Filter & Weather exposure simulation
+    const exposure = computeCameraExposure(this.env.weather, this.env.ndFilter);
+    this.renderer.toneMappingExposure = exposure.toneMappingExposure;
+    this.canvas.style.filter = exposure.cssFilter;
+    this.rain.update(
+      simRunning ? dt : 0,
+      this.env.weather === 'rain',
+      this.camera.position,
+      this.physics.state.windVector
+    );
+    this.snow.update(
+      simRunning ? dt : 0,
+      this.elapsedSec,
+      this.env.weather === 'snow',
+      this.camera.position,
+      this.physics.state.windVector
+    );
+
+    // Update Cinematic Shot Coach after camera orientation is computed
+    const cineUpdate = simRunning
+      ? this.cineCoach.update(dt, this.elapsedSec, this.physics.state, this.camera.quaternion, input)
+      : { justCompleted: false, state: this.cineCoach.getState() };
+    if (cineUpdate.justCompleted) {
+      this.sound.playLapFanfare();
+    }
+
+    this.sound.update(
+      this.physics.state,
+      this.env,
+      dt,
+      !simRunning,
+      this.physics.propwashIntensity
+    );
+
+    this.hud.update({
+      state: this.physics.state,
+      cameraMode: this.cameraMode,
+      input,
+      gamepad,
+      stickMode: this.controller.getConfig().stickMode,
+      course: courseStatus,
+      env: this.env,
+      paused: this.paused,
+      activeGateScreenPos: this.cineCoach.isActive() ? null : this.computeGateWaypoint(),
+      cineCoach: cineUpdate.state,
+      cineSubjectScreenPos: this.computeCineSubjectScreenPos(),
+      propwashIntensity: this.physics.propwashIntensity,
+      armHoldProgress: this.physics.armHoldProgress,
+      exposure,
+      peopleTooClose: peopleStatus.tooClose,
+    });
+
+    this.renderer.render(this.scene, this.camera);
+  };
+}
+
+new DroneSimulatorApp();
