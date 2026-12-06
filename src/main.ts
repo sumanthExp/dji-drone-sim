@@ -524,7 +524,19 @@ class DroneSimulatorApp {
         this.hud.showToast('CLIMB ABOVE 2m TO FLIP', 'Need altitude clearance first');
       }
     }
-    if (actions.rth) this.physics.toggleRTH();
+    if (actions.rth) {
+      const started = this.physics.toggleRTH();
+      if (started) {
+        this.hud.showToast('RETURN TO HOME ACTIVE', 'Ascending to 26m and flying back to Home Pad');
+      } else if (this.physics.state.grounded && this.physics.state.position.distanceTo(this.physics.state.homePosition) < 2.5) {
+        this.hud.showToast('ALREADY AT HOME PAD', 'Take off & fly away from pad to engage RTH');
+      } else {
+        this.hud.showToast('RTH CANCELLED', 'Manual pilot control resumed');
+      }
+    }
+    if (actions.rthShortTap) {
+      this.hud.showToast('EMERGENCY BRAKE / HOVER', 'Hold RTH button (~0.6s) to Return to Home');
+    }
     if (actions.cameraToggle) this.cycleCameraMode();
     if (actions.gimbalSnap) {
       const deg = this.physics.snapGimbalAngle();

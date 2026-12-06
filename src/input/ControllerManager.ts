@@ -37,6 +37,7 @@ export interface WebHIDStatus {
 export interface ActionEvents {
   reset: boolean;
   rth: boolean;
+  rthShortTap: boolean;
   cameraToggle: boolean;
   gimbalSnap: boolean;
   cycleNdFilter: boolean;
@@ -83,9 +84,15 @@ function defaultButtons(overrides: Partial<ButtonBindings> = {}): ButtonBindings
 export function formatTriggerLabel(trigger: DigitalTrigger): string {
   if (trigger.type === 'none') return 'Bind';
   if (trigger.type === 'gamepad_button') return `Btn ${trigger.index}`;
+  if (trigger.type === 'gamepad_button_neither') {
+    return `Mid (!B${trigger.indexA}&!B${trigger.indexB})`;
+  }
   if (trigger.type === 'gamepad_axis') {
     const pos = trigger.targetValue > 0.3 ? '+' : trigger.targetValue < -0.3 ? '−' : '0';
     return `Axis ${trigger.index} (${pos})`;
+  }
+  if (trigger.type === 'hid_masked_val') {
+    return `HID[${trigger.byteIndex}]=0x${trigger.value.toString(16)}`;
   }
   const bit = Math.round(Math.log2(trigger.bitMask));
   return `HID[${trigger.byteIndex}].b${bit}`;
@@ -666,6 +673,14 @@ export class ControllerManager {
       const b = snap.buttons[trigger.index];
       return b.pressed || b.value > 0.5;
     }
+    if (trigger.type === 'gamepad_button_neither') {
+      if (!snap.connected) return false;
+      const a = snap.buttons[trigger.indexA];
+      const b = snap.buttons[trigger.indexB];
+      const aOn = a ? a.pressed || a.value > 0.5 : false;
+      const bOn = b ? b.pressed || b.value > 0.5 : false;
+      return !aOn && !bOn;
+    }
     if (trigger.type === 'gamepad_axis') {
       if (!snap.connected || trigger.index < 0 || trigger.index >= snap.axes.length) return false;
       return Math.abs(snap.axes[trigger.index] - trigger.targetValue) < 0.35;
@@ -675,6 +690,11 @@ export class ControllerManager {
       if (!bytes || trigger.byteIndex >= bytes.length) return false;
       const isSet = (bytes[trigger.byteIndex] & trigger.bitMask) !== 0;
       return isSet === trigger.expectedSet;
+    }
+    if (trigger.type === 'hid_masked_val') {
+      const bytes = this.hidReportsById.get(trigger.reportId);
+      if (!bytes || trigger.byteIndex >= bytes.length) return false;
+      return (bytes[trigger.byteIndex] & trigger.mask) === trigger.value;
     }
     return false;
   }
@@ -707,6 +727,7 @@ export class ControllerManager {
     const actions: ActionEvents = {
       reset: this.keyJustPressed.has('KeyR'),
       rth: this.keyJustPressed.has('KeyH'),
+      rthShortTap: false,
       cameraToggle: this.keyJustPressed.has('KeyC'),
       gimbalSnap: this.keyJustPressed.has('KeyX'),
       cycleNdFilter: this.keyJustPressed.has('KeyN'),
@@ -750,19 +771,38 @@ export class ControllerManager {
       if (checkRising('modeSport')) actions.modeSelect = 'sport';
       if (checkRising('modeAcro')) actions.modeSelect = 'acro';
 
+      // Implicit 3-pos DJI Mode Switch middle-position fallback:
+      // If modeNormal & modeAcro are bound to 2 buttons and modeSport is unbound,
+      // releasing BOTH switches automatically enters SPORT!
+      if (
+        this.config.buttons.modeSport.type === 'none' &&
+        this.config.buttons.modeNormal.type !== 'none' &&
+        this.config.buttons.modeAcro.type !== 'none'
+      ) {
+        const normalOn = this.isTriggerActive(this.config.buttons.modeNormal, snap);
+        const acroOn = this.isTriggerActive(this.config.buttons.modeAcro, snap);
+        const midOn = !normalOn && !acroOn;
+        const prevMid = this.prevTriggerStates.modeSport ?? false;
+        this.prevTriggerStates.modeSport = midOn;
+        if (midOn && !prevMid) {
+          actions.modeSelect = 'sport';
+        }
+      }
+
       // Official DJI RC 3 Flight Pause / RTH button:
       // Short press = Emergency Brake / Hover (exits Acro into Normal hover!)
-      // Hold >= 0.7s = Initiate / Cancel Return-to-Home (RTH)
+      // Hold >= 0.55s = Initiate / Cancel Return-to-Home (RTH)
       const rthPressed = this.isTriggerActive(this.config.buttons.rth, snap);
       if (rthPressed) {
         this.rthHoldSec += dt;
         actions.brakePressed = true;
-        if (this.rthHoldSec >= 0.7 && !this.rthHoldTriggered) {
+        if (this.rthHoldSec >= 0.55 && !this.rthHoldTriggered) {
           actions.rth = true;
           this.rthHoldTriggered = true;
         }
       } else {
-        if (this.rthHoldSec > 0 && !this.rthHoldTriggered) {
+        if (this.rthHoldSec > 0.03 && !this.rthHoldTriggered) {
+          actions.rthShortTap = true;
           if (currentFlightMode === 'acro') {
             actions.modeSelect = 'normal';
           }

@@ -30,8 +30,10 @@ export interface AxisCalibration {
 export type DigitalTrigger =
   | { type: 'none' }
   | { type: 'gamepad_button'; index: number }
+  | { type: 'gamepad_button_neither'; indexA: number; indexB: number } // Middle pos of 3-way DJI switch when both A & B are OFF!
   | { type: 'gamepad_axis'; index: number; targetValue: number }
-  | { type: 'hid_bit'; reportId: number; byteIndex: number; bitMask: number; expectedSet: boolean };
+  | { type: 'hid_bit'; reportId: number; byteIndex: number; bitMask: number; expectedSet: boolean }
+  | { type: 'hid_masked_val'; reportId: number; byteIndex: number; mask: number; value: number };
 
 export interface ButtonBindings {
   rth: DigitalTrigger;

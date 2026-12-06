@@ -73,6 +73,11 @@ export class CalibrationModal {
   private wizardStepIndex = -1; // -1 = inactive, 0..3 = active step
   private wizardCooldownUntil = 0;
   private wizardUsedAxes = new Set<number>();
+  // 3-position N/S/M Mode Switch Capture Wizard
+  private modeSwitchWizardStep: 'idle' | 'N' | 'S' | 'M' = 'idle';
+  private modeSwitchSnapshots: Partial<
+    Record<'N' | 'S' | 'M', { buttons: boolean[]; axes: number[]; hid: Map<number, number[]> }>
+  > = {};
   private statusBanner = '';
 
   constructor(root: HTMLElement, controller: ControllerManager) {
@@ -89,6 +94,8 @@ export class CalibrationModal {
     this.listeningAxis = null;
     this.listeningButton = null;
     this.wizardStepIndex = -1;
+    this.modeSwitchWizardStep = 'idle';
+    this.modeSwitchSnapshots = {};
     this.wizardUsedAxes.clear();
     this.statusBanner = '';
     this.render();
@@ -102,6 +109,8 @@ export class CalibrationModal {
     this.listeningAxis = null;
     this.listeningButton = null;
     this.wizardStepIndex = -1;
+    this.modeSwitchWizardStep = 'idle';
+    this.modeSwitchSnapshots = {};
     this.wizardUsedAxes.clear();
     this.root.innerHTML = '';
   }
@@ -390,17 +399,36 @@ export class CalibrationModal {
           </div>
 
           ${
-            this.wizardStepIndex >= 0
-              ? `<div style="background:rgba(245,158,11,0.2);border:2px solid #f59e0b;border-radius:12px;padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            this.modeSwitchWizardStep !== 'idle'
+              ? `<div style="background:rgba(168,85,247,0.22);border:2px solid #a855f7;border-radius:12px;padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+                  <div>
+                    <div style="font-size:12px;font-weight:800;color:#d8b4fe;text-transform:uppercase;">3-Position Flight Mode Switch Wizard</div>
+                    <div style="font-size:15px;font-weight:700;color:#fff;margin-top:3px;">
+                      Flip your DJI Flight Mode Switch to <strong>${
+                        this.modeSwitchWizardStep === 'N'
+                          ? 'N (Normal)'
+                          : this.modeSwitchWizardStep === 'S'
+                            ? 'S (Sport / Middle)'
+                            : 'M (Manual / Acro)'
+                      }</strong>, keep sticks still, then click Capture!
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button class="primary-btn" id="cal-ms-capture">Capture ${this.modeSwitchWizardStep}</button>
+                    <button class="secondary-btn" id="cal-ms-cancel">Cancel</button>
+                  </div>
+                </div>`
+              : this.wizardStepIndex >= 0
+                ? `<div style="background:rgba(245,158,11,0.2);border:2px solid #f59e0b;border-radius:12px;padding:12px 16px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
                   <div>
                     <div style="font-size:12px;font-weight:800;color:#fbbf24;text-transform:uppercase;">${WIZARD_STEPS[this.wizardStepIndex].title}</div>
                     <div style="font-size:15px;font-weight:700;color:#fff;margin-top:3px;">${WIZARD_STEPS[this.wizardStepIndex].instruction}</div>
                   </div>
                   <button class="secondary-btn" id="cal-wizard-cancel">Cancel</button>
                 </div>`
-              : this.statusBanner
-                ? `<div style="background:rgba(56,189,248,0.16);border:1px solid #38bdf8;border-radius:10px;padding:8px 12px;font-size:12px;margin-bottom:12px;color:#e0f2fe;">${this.statusBanner}</div>`
-                : ''
+                : this.statusBanner
+                  ? `<div style="background:rgba(56,189,248,0.16);border:1px solid #38bdf8;border-radius:10px;padding:8px 12px;font-size:12px;margin-bottom:12px;color:#e0f2fe;">${this.statusBanner}</div>`
+                  : ''
           }
 
           <div class="grid-2">
@@ -524,8 +552,11 @@ export class CalibrationModal {
 
             <div class="card-box">
               <div class="section-title" style="margin-top:0;">5. Controller Buttons &amp; Switches</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <button class="primary-btn" id="cal-ms-start" style="font-size:12px;">Auto-Map 3-Pos Mode Switch (N / S / M)</button>
+              </div>
               <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;line-height:1.4;">
-                Click a button slot, then press the physical button or flip a switch. If macOS doesn't report buttons below, click <strong>Connect Direct USB (WebHID)</strong> first!
+                For the N/S/M switch, use <strong>Auto-Map 3-Pos Mode Switch</strong> above (handles 2-button &amp; middle-off DJI switches!). For RTH &amp; other buttons, click a slot then press the physical button. If macOS hides buttons, connect <strong>Direct USB (WebHID)</strong> below first.
               </div>
               ${BUTTON_ITEMS.map((b) => {
                 const trigger = cfg.buttons[b.key];
@@ -622,6 +653,48 @@ export class CalibrationModal {
     this.root.querySelector('#cal-wizard-cancel')?.addEventListener('click', () => {
       this.wizardStepIndex = -1;
       this.wizardUsedAxes.clear();
+      this.render();
+    });
+
+    this.root.querySelector('#cal-ms-start')?.addEventListener('click', () => {
+      const snap = this.controller.getGamepadSnapshot();
+      const hidConnected = this.controller.getWebHIDStatus().connected;
+      if (!snap.connected && !hidConnected) {
+        this.statusBanner = 'Connect your DJI controller (or Direct USB WebHID) before mapping the Mode Switch.';
+        this.render();
+        return;
+      }
+      this.wizardStepIndex = -1;
+      this.listeningAxis = null;
+      this.listeningButton = null;
+      this.modeSwitchSnapshots = {};
+      this.modeSwitchWizardStep = 'N';
+      this.render();
+    });
+
+    this.root.querySelector('#cal-ms-cancel')?.addEventListener('click', () => {
+      this.modeSwitchWizardStep = 'idle';
+      this.modeSwitchSnapshots = {};
+      this.render();
+    });
+
+    this.root.querySelector('#cal-ms-capture')?.addEventListener('click', () => {
+      const step = this.modeSwitchWizardStep;
+      if (step === 'idle') return;
+      const snap = this.controller.getGamepadSnapshot();
+      this.modeSwitchSnapshots[step] = {
+        buttons: snap.buttons.map((b) => b.pressed || b.value > 0.5),
+        axes: [...snap.axes],
+        hid: this.controller.getWebHIDReportsSnapshot(),
+      };
+      if (step === 'N') {
+        this.modeSwitchWizardStep = 'S';
+      } else if (step === 'S') {
+        this.modeSwitchWizardStep = 'M';
+      } else {
+        this.modeSwitchWizardStep = 'idle';
+        this.solveModeSwitchFromSnapshots();
+      }
       this.render();
     });
 
@@ -791,5 +864,109 @@ export class CalibrationModal {
       this.controller.disconnectWebHID();
       this.render();
     });
+  }
+
+  private solveModeSwitchFromSnapshots(): void {
+    const sN = this.modeSwitchSnapshots.N;
+    const sS = this.modeSwitchSnapshots.S;
+    const sM = this.modeSwitchSnapshots.M;
+    if (!sN || !sS || !sM) return;
+
+    const cfg = this.controller.getConfig();
+    let trigN: DigitalTrigger | null = null;
+    let trigS: DigitalTrigger | null = null;
+    let trigM: DigitalTrigger | null = null;
+
+    // 1. Check Gamepad API buttons (supports both 3-button AND 2-button middle-OFF DJI switches!)
+    const btnLen = Math.min(sN.buttons.length, sS.buttons.length, sM.buttons.length);
+    const activeOnlyN: number[] = [];
+    const activeOnlyS: number[] = [];
+    const activeOnlyM: number[] = [];
+    for (let i = 0; i < btnLen; i++) {
+      const n = sN.buttons[i];
+      const s = sS.buttons[i];
+      const m = sM.buttons[i];
+      if (n && !s && !m) activeOnlyN.push(i);
+      if (!n && s && !m) activeOnlyS.push(i);
+      if (!n && !s && m) activeOnlyM.push(i);
+    }
+
+    if (activeOnlyN.length > 0 && activeOnlyM.length > 0) {
+      trigN = { type: 'gamepad_button', index: activeOnlyN[0] };
+      trigM = { type: 'gamepad_button', index: activeOnlyM[0] };
+      trigS =
+        activeOnlyS.length > 0
+          ? { type: 'gamepad_button', index: activeOnlyS[0] }
+          : {
+              type: 'gamepad_button_neither',
+              indexA: activeOnlyN[0],
+              indexB: activeOnlyM[0],
+            };
+    }
+
+    // 2. Check auxiliary Gamepad axes (non-stick axis that changes cleanly across N, S, M)
+    if (!trigN) {
+      const stickAxes = new Set([
+        cfg.axes.throttle.axisIndex,
+        cfg.axes.yaw.axisIndex,
+        cfg.axes.pitch.axisIndex,
+        cfg.axes.roll.axisIndex,
+      ]);
+      const axisLen = Math.min(sN.axes.length, sS.axes.length, sM.axes.length);
+      for (let i = 0; i < axisLen; i++) {
+        if (stickAxes.has(i)) continue;
+        const aN = sN.axes[i];
+        const aS = sS.axes[i];
+        const aM = sM.axes[i];
+        if (Math.abs(aN - aS) > 0.35 && Math.abs(aS - aM) > 0.35 && Math.abs(aN - aM) > 0.6) {
+          trigN = { type: 'gamepad_axis', index: i, targetValue: aN };
+          trigS = { type: 'gamepad_axis', index: i, targetValue: aS };
+          trigM = { type: 'gamepad_axis', index: i, targetValue: aM };
+          break;
+        }
+      }
+    }
+
+    // 3. Check Direct USB WebHID bytes (finds clean multi-bit state byte across N, S, M!)
+    if (!trigN && sN.hid.size > 0) {
+      for (const [reportId, bN] of sN.hid.entries()) {
+        const bS = sS.hid.get(reportId);
+        const bM = sM.hid.get(reportId);
+        if (!bS || !bM) continue;
+        const len = Math.min(bN.length, bS.length, bM.length);
+        for (let byteIdx = 0; byteIdx < len; byteIdx++) {
+          const vN = bN[byteIdx];
+          const vS = bS[byteIdx];
+          const vM = bM[byteIdx];
+          const mask = (vN ^ vS) | (vS ^ vM) | (vN ^ vM);
+          const bitCount = mask.toString(2).replace(/0/g, '').length;
+          // Distinct 3-state encoding in 2..3 bits (not noisy analog stick bytes)
+          if (mask !== 0 && bitCount <= 3 && (vN & mask) !== (vS & mask) && (vS & mask) !== (vM & mask)) {
+            trigN = { type: 'hid_masked_val', reportId, byteIndex: byteIdx, mask, value: vN & mask };
+            trigS = { type: 'hid_masked_val', reportId, byteIndex: byteIdx, mask, value: vS & mask };
+            trigM = { type: 'hid_masked_val', reportId, byteIndex: byteIdx, mask, value: vM & mask };
+            break;
+          }
+        }
+        if (trigN) break;
+      }
+    }
+
+    if (trigN && trigS && trigM) {
+      this.controller.setConfig({
+        ...cfg,
+        preset: 'custom',
+        buttons: {
+          ...cfg.buttons,
+          modeNormal: trigN,
+          modeSport: trigS,
+          modeAcro: trigM,
+        },
+      });
+      this.statusBanner = `Mode Switch Mapped! N=${formatTriggerLabel(trigN)} · S=${formatTriggerLabel(trigS)} · M=${formatTriggerLabel(trigM)}`;
+    } else {
+      this.statusBanner =
+        'No switch signal detected across N / S / M in Gamepad API. Click "Connect Direct USB (WebHID)" below and run the Mode Switch Wizard again!';
+    }
   }
 }
