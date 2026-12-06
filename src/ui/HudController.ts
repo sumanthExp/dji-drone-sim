@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LuminanceHistogram, ReplayStatus } from '../camera/CameraTools';
 import { CinematicCoachState } from '../course/CinematicCoach';
 import { CustomItemKind } from '../course/CustomCourseBuilder';
 import { GamepadSnapshot } from '../input/ControllerManager';
@@ -41,6 +42,11 @@ export interface HudCallbacks {
   onBuilderUndo: () => void;
   onBuilderClear: () => void;
   onBuilderShare: () => void;
+  onToggleRecordVideo: () => void;
+  onCapturePhoto: () => void;
+  onToggleReplay: () => void;
+  onToggleReplaySlowMo: () => void;
+  onToggleActiveTrack: () => void;
   onEnvChanged: (env: EnvironmentSettings) => void;
 }
 
@@ -52,6 +58,7 @@ export class HudController {
   private builderOpen = false;
   private toastTimeout: number | null = null;
   private miniMap!: MiniMapRadar;
+  private histogram!: LuminanceHistogram;
 
   // Cached DOM references for fast per-frame updates
   private elModeBtns!: NodeListOf<HTMLButtonElement>;
@@ -75,6 +82,7 @@ export class HudController {
   private elCourseGate!: HTMLElement;
   private elCourseTime!: HTMLElement;
   private elCourseBest!: HTMLElement;
+  private elCourseGhost!: HTMLElement;
   private elCourseLanding!: HTMLElement;
 
   private elAlt!: HTMLElement;
@@ -138,6 +146,18 @@ export class HudController {
   private elBuilderBtn!: HTMLButtonElement;
   private elBuilderBar!: HTMLElement;
   private elBuilderCount!: HTMLElement;
+  private elRecBtn!: HTMLButtonElement;
+  private elPhotoBtn!: HTMLButtonElement;
+  private elReplayBtn!: HTMLButtonElement;
+  private elTrackBtn!: HTMLButtonElement;
+  private elZebraOverlay!: HTMLElement;
+  private elShutterFlash!: HTMLElement;
+  private elActiveTrackBox!: HTMLElement;
+  private elActiveTrackLabel!: HTMLElement;
+  private elReplayBar!: HTMLElement;
+  private elReplayFill!: HTMLElement;
+  private elReplayTime!: HTMLElement;
+  private elReplaySlowBtn!: HTMLButtonElement;
 
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -150,6 +170,9 @@ export class HudController {
 
   private buildDOM(): void {
     this.root.innerHTML = `
+      <div class="zebra-overlay" id="hud-zebra" style="display:none;"></div>
+      <div class="shutter-flash" id="hud-shutter-flash"></div>
+
       <div class="rule-of-thirds" id="hud-rot">
         <div class="rot-v1"></div><div class="rot-v2"></div>
         <div class="rot-h1"></div><div class="rot-h2"></div>
@@ -187,6 +210,9 @@ export class HudController {
 
       <div class="cine-framing-box" id="hud-cine-framebox" style="display:none;"></div>
       <div class="cine-subject-marker" id="hud-cine-subject" style="display:none;"></div>
+      <div class="activetrack-box" id="hud-activetrack-box" style="display:none;">
+        <div class="activetrack-label" id="hud-activetrack-label">ACTIVETRACK</div>
+      </div>
 
       <div class="gimbal-badge" id="hud-gimbal">
         <span style="font-size:10px;color:#94a3b8;">CAM</span>
@@ -276,7 +302,10 @@ export class HudController {
           </div>
 
           <div class="camera-osd-strip hud-interactive" id="hud-cam-osd">
-            <span><span class="rec-dot"></span>4K 60</span>
+            <button class="hud-btn" id="hud-osd-rec" style="padding:2px 8px;font-size:11px;border:1px solid rgba(239,68,68,0.45);color:#f87171;" title="Record 60fps .webm Flight Video"><span class="rec-dot"></span>REC</button>
+            <button class="hud-btn" id="hud-osd-photo" style="padding:2px 7px;font-size:11px;border:1px solid rgba(148,163,184,0.3);color:#e2e8f0;" title="Capture .png Drone Photo">📷</button>
+            <button class="hud-btn" id="hud-osd-replay" style="padding:2px 8px;font-size:11px;border:1px solid rgba(148,163,184,0.3);color:#e2e8f0;" title="Instant 30s Flight Replay">Replay</button>
+            <button class="hud-btn" id="hud-osd-track" style="padding:2px 8px;font-size:11px;border:1px solid rgba(34,197,94,0.4);color:#86efac;" title="Lock DJI ActiveTrack onto nearest moving car/boat">Track</button>
             <span id="hud-osd-shutter">1/120</span>
             <span id="hud-osd-iso">ISO 100</span>
             <button class="hud-btn" id="hud-osd-nd" style="padding:2px 8px;font-size:11px;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;" title="Click or press N to swap ND Filter">ND8</button>
@@ -293,6 +322,7 @@ export class HudController {
             <div class="course-row"><span class="course-label">Gate</span><span id="hud-course-gate">1 / 5</span></div>
             <div class="course-row"><span class="course-label">Lap</span><span id="hud-course-time">0.00s</span></div>
             <div class="course-row"><span class="course-label">Best</span><span id="hud-course-best">--</span></div>
+            <div class="course-row"><span class="course-label">Ghost</span><span id="hud-course-ghost">--</span></div>
             <div class="course-row"><span class="course-label">Landing</span><span id="hud-course-landing">--</span></div>
           </div>
         </div>
@@ -352,6 +382,17 @@ export class HudController {
         <div class="toast-sub" id="hud-toast-sub"></div>
       </div>
 
+      <!-- Instant 30s Flight Replay Controls -->
+      <div class="replay-bar hud-interactive" id="hud-replay-bar" style="display:none;">
+        <strong style="font-size:11px;color:#38bdf8;letter-spacing:0.06em;">REPLAY</strong>
+        <div class="cine-progress-bg" style="flex:1;margin:0;">
+          <div class="cine-progress-fill" id="hud-replay-fill" style="width:0%;"></div>
+        </div>
+        <span style="font-family:var(--font-mono);font-size:11px;" id="hud-replay-time">0.0s</span>
+        <button class="secondary-btn" id="hud-replay-slow" style="padding:4px 8px;font-size:11px;">0.5×</button>
+        <button class="primary-btn" id="hud-replay-exit" style="padding:4px 10px;font-size:11px;">Exit</button>
+      </div>
+
       <!-- Custom 3D Course Builder Toolbar -->
       <div class="builder-toolbar hud-interactive" id="hud-builder-bar" style="display:none;">
         <span style="font-size:11px;font-weight:800;color:#d8b4fe;margin-right:4px;">BUILDER (<span id="hud-builder-count">0</span>)</span>
@@ -408,22 +449,25 @@ export class HudController {
           </div>
         </div>
 
-        <div class="power-panel">
-          <div class="battery-header">
-            <div>
-              <span class="telem-label" id="t-batt-label">4S LI-ION BATTERY</span>
-              <span id="t-batt-health" style="font-size:10px;font-weight:800;margin-left:6px;color:#4ade80;">OPTIMAL</span>
+        <div class="bottom-right-stack">
+          <canvas class="histogram-canvas" id="hud-histogram" title="Live Luminance Histogram (Red = Clipped Highlights)"></canvas>
+          <div class="power-panel">
+            <div class="battery-header">
+              <div>
+                <span class="telem-label" id="t-batt-label">4S LI-ION BATTERY</span>
+                <span id="t-batt-health" style="font-size:10px;font-weight:800;margin-left:6px;color:#4ade80;">OPTIMAL</span>
+              </div>
+              <span class="battery-pct" id="t-batt-pct">100%</span>
             </div>
-            <span class="battery-pct" id="t-batt-pct">100%</span>
-          </div>
-          <div class="battery-bar-bg">
-            <div class="battery-bar-fill" id="t-batt-fill" style="width:100%;background:#22c55e;"></div>
-          </div>
-          <div class="power-meta">
-            <span id="t-batt-volts">17.0V</span>
-            <span id="t-batt-amps">2.4A</span>
-            <span id="t-batt-temp">22°C</span>
-            <span id="t-flight-time">00:00</span>
+            <div class="battery-bar-bg">
+              <div class="battery-bar-fill" id="t-batt-fill" style="width:100%;background:#22c55e;"></div>
+            </div>
+            <div class="power-meta">
+              <span id="t-batt-volts">17.0V</span>
+              <span id="t-batt-amps">2.4A</span>
+              <span id="t-batt-temp">22°C</span>
+              <span id="t-flight-time">00:00</span>
+            </div>
           </div>
         </div>
       </div>
@@ -452,6 +496,7 @@ export class HudController {
     this.elCourseGate = this.root.querySelector<HTMLElement>('#hud-course-gate')!;
     this.elCourseTime = this.root.querySelector<HTMLElement>('#hud-course-time')!;
     this.elCourseBest = this.root.querySelector<HTMLElement>('#hud-course-best')!;
+    this.elCourseGhost = this.root.querySelector<HTMLElement>('#hud-course-ghost')!;
     this.elCourseLanding = this.root.querySelector<HTMLElement>('#hud-course-landing')!;
 
     this.elAlt = this.root.querySelector<HTMLElement>('#t-alt')!;
@@ -514,7 +559,20 @@ export class HudController {
     this.elBuilderBtn = this.root.querySelector<HTMLButtonElement>('#hud-builder-btn')!;
     this.elBuilderBar = this.root.querySelector<HTMLElement>('#hud-builder-bar')!;
     this.elBuilderCount = this.root.querySelector<HTMLElement>('#hud-builder-count')!;
+    this.elRecBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-rec')!;
+    this.elPhotoBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-photo')!;
+    this.elReplayBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-replay')!;
+    this.elTrackBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-track')!;
+    this.elZebraOverlay = this.root.querySelector<HTMLElement>('#hud-zebra')!;
+    this.elShutterFlash = this.root.querySelector<HTMLElement>('#hud-shutter-flash')!;
+    this.elActiveTrackBox = this.root.querySelector<HTMLElement>('#hud-activetrack-box')!;
+    this.elActiveTrackLabel = this.root.querySelector<HTMLElement>('#hud-activetrack-label')!;
+    this.elReplayBar = this.root.querySelector<HTMLElement>('#hud-replay-bar')!;
+    this.elReplayFill = this.root.querySelector<HTMLElement>('#hud-replay-fill')!;
+    this.elReplayTime = this.root.querySelector<HTMLElement>('#hud-replay-time')!;
+    this.elReplaySlowBtn = this.root.querySelector<HTMLButtonElement>('#hud-replay-slow')!;
     this.miniMap = new MiniMapRadar(this.root.querySelector<HTMLCanvasElement>('#hud-minimap')!);
+    this.histogram = new LuminanceHistogram(this.root.querySelector<HTMLCanvasElement>('#hud-histogram')!);
 
     // Event bindings
     this.elModeBtns.forEach((btn) => {
@@ -579,6 +637,13 @@ export class HudController {
     this.root.querySelector('#hud-cine-sc-next')?.addEventListener('click', () => this.callbacks.onNextCineLesson());
     this.root.querySelector('#hud-cine-exit')?.addEventListener('click', () => this.callbacks.onExitCineLesson());
 
+    this.elRecBtn.addEventListener('click', () => this.callbacks.onToggleRecordVideo());
+    this.elPhotoBtn.addEventListener('click', () => this.callbacks.onCapturePhoto());
+    this.elReplayBtn.addEventListener('click', () => this.callbacks.onToggleReplay());
+    this.elTrackBtn.addEventListener('click', () => this.callbacks.onToggleActiveTrack());
+    this.elReplaySlowBtn.addEventListener('click', () => this.callbacks.onToggleReplaySlowMo());
+    this.root.querySelector('#hud-replay-exit')?.addEventListener('click', () => this.callbacks.onToggleReplay());
+
     this.elBuilderBtn.addEventListener('click', () => {
       this.builderOpen = !this.builderOpen;
       this.elBuilderBar.style.display = this.builderOpen ? 'flex' : 'none';
@@ -595,6 +660,13 @@ export class HudController {
       this.elBuilderBar.style.display = 'none';
       this.elBuilderBtn.className = 'hud-btn';
     });
+  }
+
+  public triggerShutterFlash(): void {
+    this.elShutterFlash.style.opacity = '0.82';
+    window.setTimeout(() => {
+      this.elShutterFlash.style.opacity = '0';
+    }, 85);
   }
 
   public showToast(title: string, subtitle: string): void {
@@ -733,6 +805,16 @@ export class HudController {
           <input type="checkbox" id="set-minimap" ${e.showMiniMap ? 'checked' : ''} />
         </label>
 
+        <label class="setting-row-inline" style="cursor:pointer;">
+          <span>Live Luminance Histogram</span>
+          <input type="checkbox" id="set-hist" ${e.showHistogram ? 'checked' : ''} />
+        </label>
+
+        <label class="setting-row-inline" style="cursor:pointer;">
+          <span>Overexposure Zebra Warnings</span>
+          <input type="checkbox" id="set-zebras" ${e.showZebras ? 'checked' : ''} />
+        </label>
+
         <hr style="border:none;border-top:1px solid rgba(148,163,184,0.18);margin:12px 0;" />
 
         <label class="setting-row-inline" style="cursor:pointer;">
@@ -837,6 +919,8 @@ export class HudController {
     bindChk('#set-sticks', 'showStickOverlay');
     bindChk('#set-trail', 'showFlightTrail');
     bindChk('#set-minimap', 'showMiniMap');
+    bindChk('#set-hist', 'showHistogram');
+    bindChk('#set-zebras', 'showZebras');
     bindChk('#set-sound', 'soundEnabled');
   }
 
@@ -860,7 +944,16 @@ export class HudController {
     gates: RaceGate[];
     pads: LandingPad[];
     peopleMarkers: Array<{ x: number; z: number; ducking: boolean }>;
+    vehicleMarkers: Array<{ x: number; z: number; kind: 'car' | 'boat' }>;
     customItemCount: number;
+    isRecordingVideo: boolean;
+    recordElapsedSec: number;
+    replay: ReplayStatus;
+    ghostActive: boolean;
+    ghostDistanceM: number | null;
+    activeTrack: { active: boolean; x: number; y: number; visible: boolean; label: string; distanceM: number } | null;
+    sourceCanvas: HTMLCanvasElement;
+    dt: number;
   }): void {
     const {
       state,
@@ -882,7 +975,16 @@ export class HudController {
       gates,
       pads,
       peopleMarkers,
+      vehicleMarkers,
       customItemCount,
+      isRecordingVideo,
+      recordElapsedSec,
+      replay,
+      ghostActive,
+      ghostDistanceM,
+      activeTrack,
+      sourceCanvas,
+      dt,
     } = params;
     this.env = env;
 
@@ -938,7 +1040,52 @@ export class HudController {
       activeGateIndex: course.activeGateIndex,
       pads,
       people: peopleMarkers,
+      vehicles: vehicleMarkers,
     });
+
+    // Live Luminance Histogram & Overexposure Zebras
+    this.histogram.update(dt, env.showHistogram, sourceCanvas, exposure.toneMappingExposure);
+    this.elZebraOverlay.style.display =
+      env.showZebras && exposure.status === 'over' && cameraMode === 'fpv' ? 'block' : 'none';
+
+    // Video REC button live timer
+    if (isRecordingVideo) {
+      const rm = Math.floor(recordElapsedSec / 60);
+      const rs = Math.floor(recordElapsedSec % 60);
+      this.elRecBtn.innerHTML = `<span class="rec-dot"></span>${String(rm).padStart(2, '0')}:${String(rs).padStart(2, '0')}`;
+      this.elRecBtn.className = 'hud-btn rec-btn-active';
+    } else {
+      this.elRecBtn.innerHTML = '<span class="rec-dot"></span>REC';
+      this.elRecBtn.className = 'hud-btn';
+    }
+
+    // ActiveTrack HUD button & green target bounding box
+    const trackOn = Boolean(activeTrack?.active);
+    this.elTrackBtn.className = trackOn ? 'hud-btn active-normal' : 'hud-btn';
+    if (activeTrack && activeTrack.active && activeTrack.visible) {
+      this.elActiveTrackBox.style.display = 'block';
+      this.elActiveTrackBox.style.left = `${activeTrack.x}px`;
+      this.elActiveTrackBox.style.top = `${activeTrack.y}px`;
+      this.elActiveTrackLabel.textContent = `TRACK · ${activeTrack.label} · ${Math.round(activeTrack.distanceM)}m`;
+    } else {
+      this.elActiveTrackBox.style.display = 'none';
+    }
+
+    // Instant 30s Replay bar
+    this.elReplayBtn.className = replay.active ? 'hud-btn active' : 'hud-btn';
+    this.elReplayBar.style.display = replay.active ? 'flex' : 'none';
+    if (replay.active) {
+      this.elReplayFill.style.width = `${Math.round(replay.progress * 100)}%`;
+      this.elReplayTime.textContent = `${replay.currentSec.toFixed(1)}s / ${replay.durationSec.toFixed(1)}s`;
+      this.elReplaySlowBtn.textContent = replay.slowMo ? '0.5× ON' : '0.5×';
+    }
+
+    // Course Ghost Pacer status
+    this.elCourseGhost.textContent = ghostActive
+      ? `LIVE (${ghostDistanceM !== null ? `${ghostDistanceM.toFixed(1)}m` : '--'})`
+      : course.bestLapTimeSec !== null
+        ? 'READY'
+        : '--';
 
     if (exposure.status === 'over') {
       this.elOsdEv.textContent = `${exposure.evLabel} OVER (Try ${ND_LABELS[exposure.recommendedNd]})`;

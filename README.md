@@ -38,11 +38,21 @@ A browser-based 3D drone flight simulator built with **Three.js + TypeScript + W
   - **DJI CSC Rotor Startup & Shutoff:** Hold both sticks down & inward (`↘ ↙`) or outward (`↙ ↘`) to start motors; hold throttle down after landing to stop rotors.
   - **4 Flight Modes:** `CINE`, `NORMAL`, `SPORT`, and full 6-DOF **`ACRO`** (unlimited 360° flips, rolls, Split-S dives) plus **Easy-ACRO Flip** (`F`/`G`/`V`), **Turtle Mode** (`T`), and **Return-to-Home (RTH)** (`H`).
   - Propwash/VRS buffeting, brushless ESC motor inertia, ground effect, translational lift, rotor downwash dust & crash spark particles, and 4-motor harmonic audio.
-- **4 Practice Scenarios & Cine Academy:**
+- **7 Practice Worlds, Custom Course Builder & Cine Academy:**
   - **Training Park & Precision Pads** (ground, elevated deck, tower rooftop, narrow pillar bullseyes)
   - **FPV Racing Circuit (10 Gates)** with live split/lap/best timers
   - **Pro 3D Technical Course (16 Gates)** with vertical climb chimneys, horizontal power-dive rings, sideways chicanes, corkscrew spiral tower, and double-decker Split-S gate
-  - **Cinematic Orbit & Alley** + **Cine Academy** (5 guided cinematic shot lessons with 3D rails, live framing & stick smoothness grading)
+  - **Indoor Bando Warehouse**, **Mountain Ridge & 70m Waterfall Dive**, **Night City Skyline**, and **Cinematic Orbit & Alley**
+  - **3D Custom Course Builder** with shareable `?custom=...` URLs and **Cine Academy** (5 guided cinematic shot lessons with 3D rails, live framing & stick smoothness grading)
+- **Cinema Camera & Photography Tools:**
+  - **Live 60fps Video Recorder (`REC`):** Records gameplay straight to `.webm` video download via WebGL `captureStream` + `MediaRecorder`.
+  - **One-Click Drone Photo (`📷`):** Captures instant `.png` stills with shutter flash and realistic camera click audio.
+  - **Instant 30-Second Flight Replay (`Replay`):** Replays your last 30s of flight from a smooth orbiting director camera with a **`0.5×` Slow-Mo** toggle.
+  - **Live DJI Luminance Histogram & Overexposure Zebras:** Real-time exposure waveform above the battery card plus flashing highlight zebra stripes in FPV when overexposed without the right ND filter.
+- **Dynamic Moving Subjects, ActiveTrack & 3D Ghost Pacer:**
+  - **Animated 3D Cars & Speedboats:** Moving vehicles cruising boulevards and wakes across Park, Mountain Waterfall, Night City, Racing, Technical, and Cinematic worlds (also tracked live on the Mini-Map Radar).
+  - **DJI ActiveTrack Lock-On (`Track`):** Locks onto the nearest car or boat with a live green tracking box, distance readout, and automatic yaw + gimbal tracking while you fly around the subject.
+  - **3D Best-Lap Ghost Drone:** Records timed racing laps, saves your personal best per map to `localStorage`, and spawns a translucent glowing cyan ghost drone to race against.
 - **Weather, Optical ND Filters & Thermal Battery Health:**
   - **Harsh Sun**, **Partly Cloudy**, **Overcast / Fog**, **Light Rain** (3D rain streaks), and **Snowfall / Alpine** (snow-covered terrain & 3D snowflakes), plus adjustable **Outside Temperature (`-20°C` to `+45°C`)** and **Wind Speed / Direction / Gusts**.
   - Interactive **ND Filters (`NO ND` / `ND8` / `ND16` / `ND32` / `ND64`)** that adjust live exposure, glare, and shutter speed (`1/120` 180° rule).

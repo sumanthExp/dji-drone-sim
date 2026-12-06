@@ -23,11 +23,12 @@ export class MiniMapRadar {
     activeGateIndex: number;
     pads: LandingPad[];
     people: Array<{ x: number; z: number; ducking: boolean }>;
+    vehicles?: Array<{ x: number; z: number; kind: 'car' | 'boat' }>;
   }): void {
     this.canvas.style.display = params.visible ? 'block' : 'none';
     if (!params.visible) return;
 
-    const { state, gates, activeGateIndex, pads, people } = params;
+    const { state, gates, activeGateIndex, pads, people, vehicles = [] } = params;
     const ctx = this.ctx;
     const s = this.size;
     const cx = s * 0.5;
@@ -120,7 +121,7 @@ export class MiniMapRadar {
       ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
     }
 
-    // 3. Pedestrians (orange dots, pulsing red when ducking)
+    // 3. Pedestrians (orange dots) & Moving Vehicles (magenta cars / cyan boats)
     for (const p of people) {
       const pt = toRadar(p.x, p.z);
       if (pt.clamped) continue;
@@ -128,6 +129,12 @@ export class MiniMapRadar {
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, p.ducking ? 3.2 : 2.1, 0, Math.PI * 2);
       ctx.fill();
+    }
+    for (const v of vehicles) {
+      const pt = toRadar(v.x, v.z);
+      if (pt.clamped) continue;
+      ctx.fillStyle = v.kind === 'boat' ? '#22d3ee' : '#e879f9';
+      ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
     }
 
     // 4. Racing Gates (dim cyan, active gate glowing amber diamond!)

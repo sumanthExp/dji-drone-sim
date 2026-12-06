@@ -165,6 +165,11 @@ export class SoundEngine {
     });
   }
 
+  public playShutterClick(): void {
+    this.playTone(2200, 0.025, 'square', 0.18);
+    setTimeout(() => this.playTone(1450, 0.03, 'triangle', 0.14), 32);
+  }
+
   public playGateChime(gateIndex: number): void {
     const freq = 587 + (gateIndex % 10) * 52;
     this.playTone(freq, 0.12, 'triangle', 0.28);

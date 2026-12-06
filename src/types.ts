@@ -120,6 +120,8 @@ export interface EnvironmentSettings {
   showStickOverlay: boolean;
   showFlightTrail: boolean;
   showMiniMap: boolean;
+  showHistogram: boolean;
+  showZebras: boolean;
   soundEnabled: boolean;
   soundVolume: number; // 0..1
 }

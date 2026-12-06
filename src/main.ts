@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import './styles.css';
 import { SoundEngine } from './audio/SoundEngine';
+import { captureCanvasPhoto, FlightReplaySystem, VideoRecorder } from './camera/CameraTools';
 import { CinematicCoach, CinematicLessonId } from './course/CinematicCoach';
 import { CourseManager } from './course/CourseManager';
 import {
@@ -10,6 +11,7 @@ import {
   CustomItemKind,
   decodeCustomCourse,
 } from './course/CustomCourseBuilder';
+import { GhostPacer } from './course/GhostPacer';
 import { ControllerManager } from './input/ControllerManager';
 import { DronePhysics } from './physics/DronePhysics';
 import { DRONE_PROFILES } from './physics/DroneProfiles';
@@ -18,6 +20,7 @@ import { CalibrationModal } from './ui/CalibrationModal';
 import { CineAcademyModal } from './ui/CineAcademyModal';
 import { HudController } from './ui/HudController';
 import { DroneModel } from './world/DroneModel';
+import { MovingVehicles, TrackableTarget } from './world/MovingVehicles';
 import { ParticleEffects } from './world/ParticleEffects';
 import { PeopleSystem } from './world/PeopleSystem';
 import { BuiltScenario, SceneBuilder } from './world/SceneBuilder';
@@ -29,7 +32,7 @@ import {
   WEATHER_LABELS,
 } from './world/WeatherAndOptics';
 
-const ENV_STORAGE_KEY = 'dji_drone_sim_env_v6';
+const ENV_STORAGE_KEY = 'dji_drone_sim_env_v7';
 
 function loadEnvSettings(): EnvironmentSettings {
   const defaults: EnvironmentSettings = {
@@ -49,6 +52,8 @@ function loadEnvSettings(): EnvironmentSettings {
     showStickOverlay: true,
     showFlightTrail: false,
     showMiniMap: true,
+    showHistogram: true,
+    showZebras: true,
     soundEnabled: true,
     soundVolume: 0.65,
   };
@@ -70,6 +75,10 @@ class DroneSimulatorApp {
   private readonly droneModel: DroneModel;
   private readonly particles: ParticleEffects;
   private readonly people: PeopleSystem;
+  private readonly vehicles: MovingVehicles;
+  private readonly ghost: GhostPacer;
+  private readonly replay: FlightReplaySystem;
+  private readonly videoRecorder: VideoRecorder;
   private readonly rain: RainSystem;
   private readonly snow: SnowSystem;
   private readonly physics: DronePhysics;
@@ -86,6 +95,8 @@ class DroneSimulatorApp {
   private paused = false;
   private activeScenario!: BuiltScenario;
   private customItems: CustomCourseItem[] = [];
+  private activeTrackTargetId: string | null = null;
+  private pendingPhotoCapture = false;
 
   private chaseCamPos = new THREE.Vector3(0, 2.2, 4.0);
   private chaseLookTarget = new THREE.Vector3(0, 0.5, 0);
@@ -135,6 +146,10 @@ class DroneSimulatorApp {
     );
     this.particles = new ParticleEffects(this.scene);
     this.people = new PeopleSystem(this.scene);
+    this.vehicles = new MovingVehicles(this.scene);
+    this.ghost = new GhostPacer(this.scene);
+    this.replay = new FlightReplaySystem();
+    this.videoRecorder = new VideoRecorder();
     this.rain = new RainSystem(this.scene);
     this.snow = new SnowSystem(this.scene);
     this.physics = new DronePhysics(undefined, this.env.droneProfile);
@@ -208,6 +223,38 @@ class DroneSimulatorApp {
       onBuilderUndo: () => this.undoCustomCourseItem(),
       onBuilderClear: () => this.clearCustomCourseItems(),
       onBuilderShare: () => this.copyCustomCourseShareUrl(),
+      onToggleRecordVideo: () => {
+        const res = this.videoRecorder.toggle(this.canvas);
+        if (!res.supported) {
+          this.hud.showToast('VIDEO REC UNAVAILABLE', 'Use Chrome or Edge to record .webm clips');
+        } else if (res.started) {
+          this.hud.showToast('● RECORDING STARTED', 'Click REC again to save .webm flight video');
+        } else {
+          this.hud.showToast('VIDEO SAVED (.webm)', 'Downloaded to your browser Downloads folder');
+        }
+      },
+      onCapturePhoto: () => {
+        this.sound.unlock();
+        this.sound.playShutterClick();
+        this.hud.triggerShutterFlash();
+        this.pendingPhotoCapture = true;
+        this.hud.showToast('PHOTO CAPTURED', 'Saved drone camera snapshot (.png)');
+      },
+      onToggleReplay: () => {
+        if (this.replay.isActive()) {
+          this.replay.stopReplay();
+          this.hud.showToast('LIVE FLIGHT RESUMED', 'Exited Instant Replay');
+        } else if (this.replay.startReplay()) {
+          this.hud.showToast('INSTANT 30s REPLAY', 'Orbiting director camera · Toggle 0.5× for Slow-Mo');
+        } else {
+          this.hud.showToast('FLY FIRST TO REPLAY', 'Take off for a few seconds to record replay frames');
+        }
+      },
+      onToggleReplaySlowMo: () => {
+        const slow = this.replay.toggleSlowMo();
+        this.hud.showToast(slow ? 'SLOW-MO 0.5×' : 'NORMAL SPEED 1.0×', 'Instant Replay speed updated');
+      },
+      onToggleActiveTrack: () => this.toggleActiveTrack(),
       onEnvChanged: (nextEnv) => {
         const todOrWeatherChanged =
           nextEnv.timeOfDay !== this.env.timeOfDay || nextEnv.weather !== this.env.weather;
@@ -360,8 +407,12 @@ class DroneSimulatorApp {
       this.cineCoach.stop();
     }
     this.customItems = [];
+    this.activeTrackTargetId = null;
+    this.replay.clear();
     this.activeScenario = this.sceneBuilder.buildScenario(scenario);
     this.people.populateForScenario(scenario);
+    this.vehicles.populateForScenario(scenario);
+    this.ghost.setScenario(scenario);
     this.course.configure(scenario, this.activeScenario.gates, this.activeScenario.pads);
     this.resetDrone();
 
@@ -497,7 +548,37 @@ class DroneSimulatorApp {
     this.setCameraMode(next);
   }
 
+  private toggleActiveTrack(): void {
+    if (this.activeTrackTargetId) {
+      this.activeTrackTargetId = null;
+      this.hud.showToast('ACTIVETRACK OFF', 'Manual yaw & gimbal control restored');
+      return;
+    }
+    const target = this.vehicles.getNearestTarget(this.physics.state.position);
+    if (!target) {
+      this.hud.showToast('NO MOVING VEHICLES HERE', 'Try Park, Mountain, Night City, or Cinematic map');
+      return;
+    }
+    this.activeTrackTargetId = target.id;
+    if (this.physics.state.flightMode === 'acro') {
+      this.physics.setFlightMode('cine');
+    }
+    this.hud.showToast(
+      `ACTIVETRACK LOCKED: ${target.label.toUpperCase()}`,
+      'Auto-yaw & gimbal tracking active · Fly freely around subject!'
+    );
+  }
+
+  private resolveActiveTrackTarget(): TrackableTarget | null {
+    if (!this.activeTrackTargetId) return null;
+    return (
+      this.vehicles.getTrackableTargets().find((t) => t.id === this.activeTrackTargetId) ?? null
+    );
+  }
+
   private resetDrone(): void {
+    this.replay.stopReplay();
+    this.ghost.resetCurrentLap();
     const activeLesson = this.cineCoach.getActiveLesson();
     if (activeLesson) {
       const lesson = this.cineCoach.startLesson(activeLesson.id);
@@ -745,10 +826,21 @@ class DroneSimulatorApp {
     }
     if (actions.modeSelect) this.setFlightMode(actions.modeSelect);
 
-    // Step physics & course when active (pause simulation while calibration or academy modal is open)
-    const simRunning = !this.paused && !this.calModal.getIsOpen() && !this.cineModal.getIsOpen();
+    // Step physics & course when active (pause simulation during modals or Instant Replay)
+    const inReplay = this.replay.isActive();
+    const simRunning =
+      !this.paused && !inReplay && !this.calModal.getIsOpen() && !this.cineModal.getIsOpen();
+
     if (simRunning) {
       this.elapsedSec += dt;
+      this.vehicles.update(dt, this.elapsedSec);
+
+      // DJI ActiveTrack auto-yaw & gimbal lock onto selected moving car or speedboat!
+      const trackTarget = this.resolveActiveTrackTarget();
+      if (trackTarget) {
+        this.physics.aimGimbalAndYawAt(trackTarget.position, dt);
+      }
+
       const stepRes = this.physics.step(
         dt,
         input,
@@ -757,6 +849,8 @@ class DroneSimulatorApp {
         this.activeScenario.obstacles,
         actions.brakePressed
       );
+
+      this.replay.recordFrame(dt, this.physics.state);
 
       if (stepRes.justArmed) {
         this.sound.unlock();
@@ -781,20 +875,60 @@ class DroneSimulatorApp {
       for (const ev of courseEvents) {
         this.hud.showToast(ev.title, ev.subtitle);
         if (ev.type === 'gate_passed') this.sound.playGateChime(ev.gateIndex ?? 1);
-        else if (ev.type === 'lap_complete') this.sound.playLapFanfare();
-        else if (ev.type === 'landing_scored') this.sound.playLandingSuccess(ev.score ?? 80);
+        else if (ev.type === 'lap_complete') {
+          this.sound.playLapFanfare();
+          const lapTime = ev.lapTimeSec ?? this.course.getStatus().bestLapTimeSec;
+          const bestSaved = lapTime !== null ? this.ghost.onLapComplete(lapTime) : false;
+          if (bestSaved) {
+            this.hud.showToast('NEW GHOST SAVED!', 'Your 3D Best-Lap Ghost Drone will pace your next run');
+          }
+        } else if (ev.type === 'landing_scored') this.sound.playLandingSuccess(ev.score ?? 80);
       }
     }
 
-    // Update 3D drone model, world animations, camera, audio, and HUD
-    this.droneModel.update(
-      this.physics.state,
+    const courseStatus = this.course.getStatus();
+
+    // Update 3D Ghost Pacer Drone
+    const ghostRes = this.ghost.update(
       simRunning ? dt : 0,
-      this.env.showFlightTrail,
-      this.cameraMode !== 'fpv'
+      courseStatus.raceRunning,
+      courseStatus.currentLapTimeSec,
+      this.physics.state.position,
+      this.physics.state.quaternion
     );
 
-    const courseStatus = this.course.getStatus();
+    // Update 3D drone model (from live physics OR from Instant 30s Replay buffer!)
+    if (inReplay) {
+      const sample = this.replay.sampleAndAdvance(dt);
+      if (sample) {
+        const replayState = {
+          ...this.physics.state,
+          position: sample.pos,
+          quaternion: sample.quat,
+          gimbalPitchDeg: sample.gimbalPitchDeg,
+          motorRpms: sample.motorRpms,
+        };
+        this.droneModel.update(replayState, dt, true, true);
+        // Smooth orbiting director camera around replayed drone!
+        const angle = this.elapsedSec * 0.55;
+        this.elapsedSec += dt;
+        this.camera.position.set(
+          sample.pos.x + Math.sin(angle) * 3.4,
+          Math.max(0.6, sample.pos.y + 1.3),
+          sample.pos.z + Math.cos(angle) * 3.4
+        );
+        this.camera.lookAt(sample.pos);
+      }
+    } else {
+      this.droneModel.update(
+        this.physics.state,
+        simRunning ? dt : 0,
+        this.env.showFlightTrail,
+        this.cameraMode !== 'fpv'
+      );
+      this.updateCamera(dt);
+    }
+
     this.sceneBuilder.updateVisuals(
       simRunning ? dt : 0,
       this.elapsedSec,
@@ -821,8 +955,6 @@ class DroneSimulatorApp {
       this.wasPeopleTooClose = peopleStatus.tooClose;
       this.wasPeopleWaving = peopleStatus.wavingCount > 0;
     }
-
-    this.updateCamera(dt);
 
     // Optical ND Filter & Weather exposure simulation
     const exposure = computeCameraExposure(this.env.weather, this.env.ndFilter);
@@ -858,6 +990,38 @@ class DroneSimulatorApp {
       this.physics.propwashIntensity
     );
 
+    // Project ActiveTrack bounding box to screen coordinates
+    const lockedTarget = this.resolveActiveTrackTarget();
+    let activeTrackHud: {
+      active: boolean;
+      x: number;
+      y: number;
+      visible: boolean;
+      label: string;
+      distanceM: number;
+    } | null = null;
+    if (lockedTarget) {
+      this.tmpProj.copy(lockedTarget.position).project(this.camera);
+      const sx = (this.tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-this.tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+      activeTrackHud = {
+        active: true,
+        x: sx,
+        y: sy,
+        visible: this.tmpProj.z < 1.0 && sx > 0 && sx < window.innerWidth && sy > 0 && sy < window.innerHeight,
+        label: lockedTarget.label,
+        distanceM: this.physics.state.position.distanceTo(lockedTarget.position),
+      };
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Capture crisp photo right after WebGL render if requested
+    if (this.pendingPhotoCapture) {
+      this.pendingPhotoCapture = false;
+      captureCanvasPhoto(this.canvas);
+    }
+
     this.hud.update({
       state: this.physics.state,
       cameraMode: this.cameraMode,
@@ -878,10 +1042,17 @@ class DroneSimulatorApp {
       gates: this.activeScenario.gates,
       pads: this.activeScenario.pads,
       peopleMarkers: this.people.getPeopleMarkers(),
+      vehicleMarkers: this.vehicles.getRadarMarkers(),
       customItemCount: this.customItems.length,
+      isRecordingVideo: this.videoRecorder.isRecording(),
+      recordElapsedSec: this.videoRecorder.getElapsedSec(),
+      replay: this.replay.getStatus(),
+      ghostActive: ghostRes.ghostActive,
+      ghostDistanceM: ghostRes.distanceDeltaM,
+      activeTrack: activeTrackHud,
+      sourceCanvas: this.canvas,
+      dt,
     });
-
-    this.renderer.render(this.scene, this.camera);
   };
 }
 

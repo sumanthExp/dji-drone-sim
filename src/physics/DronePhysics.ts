@@ -30,6 +30,8 @@ export class DronePhysics {
   public propwashIntensity = 0; // 0..1 intensity when descending through own downwash
   public armHoldProgress = 0; // 0..1 progress while holding DJI CSC sticks to start motors
   private disarmHoldSec = 0;
+  private postArmLockout = false; // waits for CSC stick release before applying Acro rates/thrust
+  private postArmTimerSec = 0;
   private profile: DroneProfileSpec = DRONE_PROFILES.avata2;
   private accumulator = 0;
   private simTime = 0;
@@ -112,6 +114,8 @@ export class DronePhysics {
     this.accumulator = 0;
     this.armHoldProgress = 0;
     this.disarmHoldSec = 0;
+    this.postArmLockout = false;
+    this.postArmTimerSec = 0;
     this.wasGrounded = true;
     this.targetYawRad = 0;
     this.activeTrick = null;
@@ -164,6 +168,8 @@ export class DronePhysics {
     this.activeTrick = null;
     this.armHoldProgress = 0;
     this.disarmHoldSec = 0;
+    this.postArmLockout = false;
+    this.postArmTimerSec = 0;
     this.wasGrounded = s.grounded;
   }
 
@@ -244,6 +250,36 @@ export class DronePhysics {
     return next;
   }
 
+  public aimGimbalAndYawAt(targetPos: THREE.Vector3, dt: number): void {
+    const s = this.state;
+    if (s.crashed || s.flightMode === 'acro') return;
+    const dx = targetPos.x - s.position.x;
+    const dy = targetPos.y - s.position.y;
+    const dz = targetPos.z - s.position.z;
+    const horizDist = Math.hypot(dx, dz);
+    if (horizDist < 0.5) return;
+
+    // Smoothly turn drone yaw toward the tracked moving vehicle
+    const desiredYaw = Math.atan2(-dx, -dz);
+    const diff = Math.atan2(
+      Math.sin(desiredYaw - this.targetYawRad),
+      Math.cos(desiredYaw - this.targetYawRad)
+    );
+    this.targetYawRad += diff * Math.min(1, dt * 4.5);
+
+    // Smoothly tilt gimbal pitch onto the target
+    const desiredPitchDeg = THREE.MathUtils.clamp(
+      THREE.MathUtils.radToDeg(Math.atan2(dy, horizDist)),
+      -85,
+      20
+    );
+    s.gimbalPitchDeg = THREE.MathUtils.lerp(
+      s.gimbalPitchDeg,
+      desiredPitchDeg,
+      Math.min(1, dt * 6.0)
+    );
+  }
+
   public toggleRTH(): boolean {
     if (this.state.crashed) return false;
     if (this.state.rthActive) {
@@ -307,6 +343,8 @@ export class DronePhysics {
             this.state.armed = true;
             this.armHoldProgress = 0;
             this.disarmHoldSec = 0;
+            this.postArmLockout = true;
+            this.postArmTimerSec = 0.35;
             justArmed = true;
           }
         } else {
@@ -319,6 +357,7 @@ export class DronePhysics {
           if (this.disarmHoldSec >= 1.6) {
             this.state.armed = false;
             this.disarmHoldSec = 0;
+            this.postArmLockout = false;
             justDisarmed = true;
           }
         } else {
@@ -326,6 +365,15 @@ export class DronePhysics {
         }
       } else {
         this.disarmHoldSec = 0;
+      }
+
+      // Post-CSC arming safety lockout: hold calm upright idle on pad until pilot releases CSC sticks!
+      if (this.postArmLockout) {
+        this.postArmTimerSec = Math.max(0, this.postArmTimerSec - clampedDt);
+        const sticksReleased = Math.abs(input.pitch) < 0.25 && Math.abs(input.roll) < 0.25;
+        if (!this.state.grounded || (this.postArmTimerSec <= 0 && sticksReleased)) {
+          this.postArmLockout = false;
+        }
       }
     }
 
@@ -551,27 +599,8 @@ export class DronePhysics {
   ): number {
     const s = this.state;
 
-    // Target body angular velocities (rad/s)
-    const targetWx = -input.pitch * THREE.MathUtils.degToRad(rates.pitchMaxDegPerSec);
-    const targetWy = -input.yaw * THREE.MathUtils.degToRad(rates.yawMaxDegPerSec);
-    const targetWz = -input.roll * THREE.MathUtils.degToRad(rates.rollMaxDegPerSec);
-
-    // On ground with minimal throttle, keep level & avoid flipping on pad
-    const t = THREE.MathUtils.clamp(input.throttle01, 0, 1);
-    if (s.grounded && t < 0.08) {
-      s.angularVelocity.multiplyScalar(1 - Math.min(1, dt * 18));
-      this.tmpEuler.setFromQuaternion(s.quaternion, 'YXZ');
-      this.tmpTargetQ.setFromEuler(new THREE.Euler(0, this.tmpEuler.y, 0, 'YXZ'));
-      s.quaternion.slerp(this.tmpTargetQ, Math.min(1, dt * 10));
-    } else {
-      // Crisp FPV gyro PID tracking (tau ~ 0.042s)
-      const alpha = 1 - Math.exp(-dt / 0.042);
-      s.angularVelocity.x = THREE.MathUtils.lerp(s.angularVelocity.x, targetWx, alpha);
-      s.angularVelocity.y = THREE.MathUtils.lerp(s.angularVelocity.y, targetWy, alpha);
-      s.angularVelocity.z = THREE.MathUtils.lerp(s.angularVelocity.z, targetWz, alpha);
-    }
-
     // Realistic DJI profile thrust curve scaled by official TWR + real battery voltage sag!
+    const t = this.postArmLockout ? 0 : THREE.MathUtils.clamp(input.throttle01, 0, 1);
     const voltageScale = THREE.MathUtils.clamp(
       0.84 + 0.16 * (s.batteryVoltage / this.profile.batteryFullVolts),
       0.78,
@@ -579,6 +608,32 @@ export class DronePhysics {
     );
     const thrustFactor = 0.06 + this.profile.acroMaxTwr * (0.38 * t + 0.62 * t * t);
     const thrustAccel = GRAVITY * thrustFactor * powerScale * voltageScale;
+
+    // On ground before liftoff (or during post-CSC stick release lockout):
+    // keep the quad level & stable on the pad so releasing CSC sticks never flips/crashes on takeoff!
+    if (this.postArmLockout || (s.grounded && thrustAccel <= GRAVITY * 1.03)) {
+      s.angularVelocity.multiplyScalar(1 - Math.min(1, dt * 20));
+      this.tmpEuler.setFromQuaternion(s.quaternion, 'YXZ');
+      this.tmpTargetQ.setFromEuler(new THREE.Euler(0, this.tmpEuler.y, 0, 'YXZ'));
+      s.quaternion.slerp(this.tmpTargetQ, Math.min(1, dt * 14));
+      s.velocity.x *= 1 - Math.min(1, dt * 12);
+      s.velocity.z *= 1 - Math.min(1, dt * 12);
+      s.velocity.y = Math.min(0, s.velocity.y);
+      return Math.max(0.14, t * 0.65);
+    }
+
+    // Target body angular velocities (rad/s)
+    // Gentle authority ramp right as skids clear the pad (< 0.35m) to avoid accidental prop-strike flips
+    const takeoffScale = s.grounded ? 0.25 : 1.0;
+    const targetWx = -input.pitch * THREE.MathUtils.degToRad(rates.pitchMaxDegPerSec) * takeoffScale;
+    const targetWy = -input.yaw * THREE.MathUtils.degToRad(rates.yawMaxDegPerSec) * takeoffScale;
+    const targetWz = -input.roll * THREE.MathUtils.degToRad(rates.rollMaxDegPerSec) * takeoffScale;
+
+    // Crisp FPV gyro PID tracking (tau ~ 0.042s)
+    const alpha = 1 - Math.exp(-dt / 0.042);
+    s.angularVelocity.x = THREE.MathUtils.lerp(s.angularVelocity.x, targetWx, alpha);
+    s.angularVelocity.y = THREE.MathUtils.lerp(s.angularVelocity.y, targetWy, alpha);
+    s.angularVelocity.z = THREE.MathUtils.lerp(s.angularVelocity.z, targetWz, alpha);
 
     // Body up vector in world space
     this.tmpUp.set(0, 1, 0).applyQuaternion(s.quaternion);
@@ -666,6 +721,14 @@ export class DronePhysics {
     powerScale: number
   ): number {
     const s = this.state;
+
+    if (this.postArmLockout && s.grounded) {
+      s.velocity.multiplyScalar(1 - Math.min(1, dt * 12));
+      s.angularVelocity.set(0, 0, 0);
+      this.tmpTargetQ.setFromEuler(new THREE.Euler(0, this.targetYawRad, 0, 'YXZ'));
+      s.quaternion.slerp(this.tmpTargetQ, Math.min(1, dt * 12));
+      return 0.14;
+    }
 
     // Yaw rate integration
     const yawCmd = brakePressed ? 0 : input.yaw;
@@ -1038,7 +1101,9 @@ export class DronePhysics {
           if (onTop && s.velocity.y <= 0.5) {
             s.position.y = obs.max.y + DRONE_HALF_HEIGHT;
             const impactDown = -s.velocity.y;
-            if (!alreadyCrashed && (!this.tmpUp.y || this.tmpUp.y <= 0.72 || impactDown > 6.8)) {
+            const horizSpeed = Math.hypot(s.velocity.x, s.velocity.z);
+            const invertedCrash = this.tmpUp.y <= 0.72 && (impactDown > 1.2 || horizSpeed > 2.5 || !s.grounded);
+            if (!alreadyCrashed && (invertedCrash || impactDown > 6.8)) {
               triggerCrash(
                 `Hard impact on ${obs.label ?? 'platform'}`,
                 new THREE.Vector3(0, 1, 0)
@@ -1092,7 +1157,9 @@ export class DronePhysics {
             if (s.position.y >= topY - 0.1 && s.velocity.y <= 0.5) {
               s.position.y = topY + DRONE_HALF_HEIGHT;
               const impactDown = -s.velocity.y;
-              if (!alreadyCrashed && (this.tmpUp.y <= 0.72 || impactDown > 6.8)) {
+              const horizSpeed = Math.hypot(s.velocity.x, s.velocity.z);
+              const invertedCrash = this.tmpUp.y <= 0.72 && (impactDown > 1.2 || horizSpeed > 2.5 || !s.grounded);
+              if (!alreadyCrashed && (invertedCrash || impactDown > 6.8)) {
                 triggerCrash(
                   `Hard impact on ${obs.label ?? 'pad'}`,
                   new THREE.Vector3(0, 1, 0)

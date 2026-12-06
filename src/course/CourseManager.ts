@@ -7,6 +7,7 @@ export interface CourseEvent {
   subtitle: string;
   gateIndex?: number;
   score?: number;
+  lapTimeSec?: number;
 }
 
 export class CourseManager {
@@ -117,6 +118,7 @@ export class CourseManager {
               title: isBest ? `NEW BEST LAP! ${lapTime.toFixed(2)}s` : `LAP ${this.lapNumber} COMPLETE`,
               subtitle: `Time: ${lapTime.toFixed(2)}s · Best: ${this.bestLapTimeSec!.toFixed(2)}s`,
               gateIndex: passedGateNum,
+              lapTimeSec: lapTime,
             });
 
             this.lapNumber += 1;

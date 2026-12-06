@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { FlightReplaySystem } from './camera/CameraTools';
 import { CinematicCoach } from './course/CinematicCoach';
 import { CourseManager } from './course/CourseManager';
 import { decodeCustomCourse, encodeCustomCourse } from './course/CustomCourseBuilder';
+import { GhostPacer } from './course/GhostPacer';
 import {
   applyDeadzoneAndExpo,
   applyStickModeChange,
@@ -50,6 +52,8 @@ const calmEnv: EnvironmentSettings = {
   showStickOverlay: true,
   showFlightTrail: false,
   showMiniMap: true,
+  showHistogram: true,
+  showZebras: true,
   soundEnabled: false,
   soundVolume: 0,
 };
@@ -394,5 +398,118 @@ describe('Weather & ND Filter optical exposure + gimbal dial in Acro', () => {
     const nudged = applyThrottleExpo(0.5, 0.44, 0.4);
     expect(nudged - 0.44).toBeLessThan(0.05);
     expect(nudged - 0.44).toBeGreaterThan(0.03);
+  });
+
+  it('records 30Hz flight frames and interpolates replay with 0.5x slow-mo toggle', () => {
+    const replay = new FlightReplaySystem();
+    const physics = new DronePhysics();
+    for (let i = 0; i < 40; i++) {
+      physics.state.position.set(i * 0.5, 2 + i * 0.1, -i);
+      replay.recordFrame(1 / 30, physics.state);
+    }
+    expect(replay.startReplay()).toBe(true);
+    expect(replay.isActive()).toBe(true);
+    const s1 = replay.sampleAndAdvance(0.2);
+    expect(s1).not.toBeNull();
+    expect(s1!.pos.x).toBeGreaterThan(0);
+
+    expect(replay.toggleSlowMo()).toBe(true);
+    const before = replay.getStatus().currentSec;
+    replay.sampleAndAdvance(0.2);
+    expect(replay.getStatus().currentSec - before).toBeCloseTo(0.1, 4);
+  });
+
+  it('saves GhostPacer best lap only when faster and paces interpolated 3D position', () => {
+    const scene = new THREE.Scene();
+    const ghost = new GhostPacer(scene);
+    ghost.setScenario('racing');
+
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    // Record a 2.0s lap
+    for (let i = 0; i <= 20; i++) {
+      pos.set(i * 2, 5, -i * 3);
+      ghost.update(0.1, true, i * 0.1, pos, quat);
+    }
+    expect(ghost.onLapComplete(2.0)).toBe(true);
+    expect(ghost.hasBestGhost()).toBe(true);
+    expect(ghost.getBestLapTime()).toBeCloseTo(2.0, 4);
+
+    // Slower lap (2.8s) must NOT overwrite best ghost
+    for (let i = 0; i <= 20; i++) {
+      pos.set(i, 5, -i);
+      ghost.update(0.14, true, i * 0.14, pos, quat);
+    }
+    expect(ghost.onLapComplete(2.8)).toBe(false);
+    expect(ghost.getBestLapTime()).toBeCloseTo(2.0, 4);
+
+    // Next race run shows active ghost pacing
+    const res = ghost.update(0.05, true, 1.0, new THREE.Vector3(0, 5, 0), quat);
+    expect(res.ghostActive).toBe(true);
+    expect(res.distanceDeltaM).not.toBeNull();
+  });
+
+  it('arms cleanly in ACRO via DJI CSC without flipping or crashing during stick release', () => {
+    const cscEnv: EnvironmentSettings = { ...calmEnv, requireCscArm: true };
+    const physics = new DronePhysics(undefined, 'avata2');
+    physics.setFlightMode('acro');
+    const rates = { rollMaxDegPerSec: 670, pitchMaxDegPerSec: 670, yawMaxDegPerSec: 500, expo: 0.3 };
+
+    // Hold both sticks DOWN & IN (↘ ↙) past 0.65s arm threshold (continue holding 0.2s extra!)
+    let armed = false;
+    for (let i = 0; i < 55; i++) {
+      const r = physics.step(
+        1 / 60,
+        makeInput({
+          leftStickY: -0.95,
+          leftStickX: 0.9,
+          rightStickY: -0.95,
+          rightStickX: -0.9,
+          pitch: -0.95,
+          roll: -0.9,
+          yaw: 0.9,
+          throttleRaw: -0.95,
+          throttle01: 0.02,
+        }),
+        cscEnv,
+        rates,
+        []
+      );
+      if (r.justArmed) armed = true;
+    }
+    expect(armed).toBe(true);
+    expect(physics.state.crashed).toBe(false);
+
+    // Simulate messy spring-centered release: left stick springs to 0.50 while right stick is still pitched back!
+    for (let i = 0; i < 25; i++) {
+      physics.step(
+        1 / 60,
+        makeInput({
+          throttle01: 0.5,
+          throttleRaw: 0,
+          pitch: -0.85,
+          roll: -0.7,
+        }),
+        cscEnv,
+        rates,
+        []
+      );
+    }
+    expect(physics.state.crashed).toBe(false);
+    expect(physics.state.grounded).toBe(true);
+
+    // Release right stick to center, wait past 0.35s lockout, then apply throttle to lift off cleanly!
+    for (let i = 0; i < 65; i++) {
+      physics.step(
+        1 / 60,
+        makeInput({ throttle01: 0.65, pitch: 0, roll: 0, yaw: 0 }),
+        cscEnv,
+        rates,
+        []
+      );
+    }
+    expect(physics.state.crashed).toBe(false);
+    expect(physics.state.grounded).toBe(false);
+    expect(physics.state.position.y).toBeGreaterThan(2.0);
   });
 });
