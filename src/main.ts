@@ -4,6 +4,12 @@ import './styles.css';
 import { SoundEngine } from './audio/SoundEngine';
 import { CinematicCoach, CinematicLessonId } from './course/CinematicCoach';
 import { CourseManager } from './course/CourseManager';
+import {
+  buildShareableCourseUrl,
+  CustomCourseItem,
+  CustomItemKind,
+  decodeCustomCourse,
+} from './course/CustomCourseBuilder';
 import { ControllerManager } from './input/ControllerManager';
 import { DronePhysics } from './physics/DronePhysics';
 import { DRONE_PROFILES } from './physics/DroneProfiles';
@@ -23,7 +29,7 @@ import {
   WEATHER_LABELS,
 } from './world/WeatherAndOptics';
 
-const ENV_STORAGE_KEY = 'dji_drone_sim_env_v5';
+const ENV_STORAGE_KEY = 'dji_drone_sim_env_v6';
 
 function loadEnvSettings(): EnvironmentSettings {
   const defaults: EnvironmentSettings = {
@@ -42,6 +48,7 @@ function loadEnvSettings(): EnvironmentSettings {
     showRuleOfThirds: true,
     showStickOverlay: true,
     showFlightTrail: false,
+    showMiniMap: true,
     soundEnabled: true,
     soundVolume: 0.65,
   };
@@ -78,6 +85,7 @@ class DroneSimulatorApp {
   private cameraMode: CameraMode = 'chase';
   private paused = false;
   private activeScenario!: BuiltScenario;
+  private customItems: CustomCourseItem[] = [];
 
   private chaseCamPos = new THREE.Vector3(0, 2.2, 4.0);
   private chaseLookTarget = new THREE.Vector3(0, 0.5, 0);
@@ -196,6 +204,10 @@ class DroneSimulatorApp {
         this.cineCoach.stop();
         this.hud.showToast('FREE FLIGHT', 'Exited Cinematic Shot Coach');
       },
+      onBuilderPlace: (kind) => this.placeCustomCourseItem(kind),
+      onBuilderUndo: () => this.undoCustomCourseItem(),
+      onBuilderClear: () => this.clearCustomCourseItems(),
+      onBuilderShare: () => this.copyCustomCourseShareUrl(),
       onEnvChanged: (nextEnv) => {
         const todOrWeatherChanged =
           nextEnv.timeOfDay !== this.env.timeOfDay || nextEnv.weather !== this.env.weather;
@@ -268,8 +280,29 @@ class DroneSimulatorApp {
     }
 
     const scenario = q.get('scenario');
-    if (scenario === 'park' || scenario === 'racing' || scenario === 'technical' || scenario === 'cinematic') {
+    if (
+      scenario === 'park' ||
+      scenario === 'racing' ||
+      scenario === 'technical' ||
+      scenario === 'bando' ||
+      scenario === 'mountain' ||
+      scenario === 'night_city' ||
+      scenario === 'cinematic'
+    ) {
       this.loadScenario(scenario);
+    }
+
+    const customEncoded = q.get('custom');
+    if (customEncoded) {
+      const decoded = decodeCustomCourse(customEncoded);
+      if (decoded.length > 0) {
+        this.customItems = decoded;
+        this.rebuildActiveScenarioWithCustomItems(false);
+        this.hud.showToast(
+          `CUSTOM COURSE LOADED`,
+          `${decoded.length} custom gates / rings / pads placed!`
+        );
+      }
     }
 
     const cine = q.get('cine');
@@ -326,6 +359,7 @@ class DroneSimulatorApp {
     if (!keepCineLesson && this.cineCoach.isActive()) {
       this.cineCoach.stop();
     }
+    this.customItems = [];
     this.activeScenario = this.sceneBuilder.buildScenario(scenario);
     this.people.populateForScenario(scenario);
     this.course.configure(scenario, this.activeScenario.gates, this.activeScenario.pads);
@@ -335,11 +369,87 @@ class DroneSimulatorApp {
       park: 'Training Park & Precision Pads',
       racing: 'FPV Racing Circuit (10 Gates)',
       technical: 'Pro 3D Technical Course (16 Gates · Up/Down/Sideways)',
+      bando: 'Indoor Bando Warehouse (8 Cinewhoop Gates)',
+      mountain: 'Mountain Ridge & 70m Waterfall Dive',
+      night_city: 'Night City Skyline (Neon Canyon)',
       cinematic: 'Cinematic Orbit & Obstacle Alley',
     };
     if (!keepCineLesson) {
       this.hud.showToast(names[scenario], 'Ready for takeoff');
     }
+  }
+
+  private placeCustomCourseItem(kind: CustomItemKind): void {
+    const s = this.physics.state;
+    this.tmpEuler.setFromQuaternion(s.quaternion, 'YXZ');
+    const yPos = kind === 'p' ? Math.max(0.08, s.position.y - 0.14) : Math.max(2.6, s.position.y);
+    const item: CustomCourseItem = {
+      k: kind,
+      x: s.position.x,
+      y: yPos,
+      z: s.position.z,
+      ry: this.tmpEuler.y,
+    };
+    this.customItems.push(item);
+    this.rebuildActiveScenarioWithCustomItems(false);
+
+    const labels: Record<CustomItemKind, string> = {
+      g: 'CUSTOM GATE PLACED',
+      r: 'CUSTOM DIVE RING PLACED',
+      p: 'CUSTOM HELIPAD PLACED',
+    };
+    this.hud.showToast(labels[kind], `${this.customItems.length} custom objects · Click Copy Share URL to share!`);
+  }
+
+  private undoCustomCourseItem(): void {
+    if (this.customItems.length === 0) return;
+    this.customItems.pop();
+    this.rebuildActiveScenarioWithCustomItems(false);
+    this.hud.showToast('UNDO', `${this.customItems.length} custom objects remaining`);
+  }
+
+  private clearCustomCourseItems(): void {
+    if (this.customItems.length === 0) return;
+    this.customItems = [];
+    this.rebuildActiveScenarioWithCustomItems(false);
+    this.hud.showToast('CLEARED', 'Removed all custom course objects');
+  }
+
+  private copyCustomCourseShareUrl(): void {
+    const url = buildShareableCourseUrl(this.activeScenario.scenario, this.customItems);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      void navigator.clipboard.writeText(url);
+      this.hud.showToast('SHARE URL COPIED!', `${this.customItems.length} custom objects encoded in link`);
+    } else {
+      window.prompt('Copy your shareable course URL:', url);
+    }
+  }
+
+  private rebuildActiveScenarioWithCustomItems(resetPose: boolean): void {
+    const scenario = this.activeScenario.scenario;
+    this.activeScenario = this.sceneBuilder.buildScenario(scenario);
+    this.customItems.forEach((it, idx) => {
+      if (it.k === 'p') {
+        this.sceneBuilder.addCustomPad(
+          `custom-pad-${idx}`,
+          `Custom Pad #${idx + 1}`,
+          new THREE.Vector3(it.x, it.y, it.z),
+          this.activeScenario.pads,
+          this.activeScenario.obstacles
+        );
+      } else {
+        this.sceneBuilder.addCustomGate(
+          this.activeScenario.gates.length,
+          new THREE.Vector3(it.x, it.y, it.z),
+          it.ry,
+          it.k === 'r',
+          this.activeScenario.gates,
+          this.activeScenario.obstacles
+        );
+      }
+    });
+    this.course.configure(scenario, this.activeScenario.gates, this.activeScenario.pads);
+    if (resetPose) this.resetDrone();
   }
 
   private startCinematicLesson(lessonId: CinematicLessonId): void {
@@ -765,6 +875,10 @@ class DroneSimulatorApp {
       exposure,
       peopleTooClose: peopleStatus.tooClose,
       peopleWaving: peopleStatus.wavingCount > 0,
+      gates: this.activeScenario.gates,
+      pads: this.activeScenario.pads,
+      peopleMarkers: this.people.getPeopleMarkers(),
+      customItemCount: this.customItems.length,
     });
 
     this.renderer.render(this.scene, this.camera);

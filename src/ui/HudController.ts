@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { CinematicCoachState } from '../course/CinematicCoach';
+import { CustomItemKind } from '../course/CustomCourseBuilder';
 import { GamepadSnapshot } from '../input/ControllerManager';
 import { DRONE_PROFILES } from '../physics/DroneProfiles';
 import { ExposureReadout, ND_LABELS, WEATHER_LABELS } from '../world/WeatherAndOptics';
+import { MiniMapRadar } from './MiniMapRadar';
 import {
   CameraMode,
   ControlInput,
@@ -11,7 +13,9 @@ import {
   DroneState,
   EnvironmentSettings,
   FlightMode,
+  LandingPad,
   NdFilterType,
+  RaceGate,
   ScenarioId,
   StickMode,
   TimeOfDay,
@@ -33,6 +37,10 @@ export interface HudCallbacks {
   onRestartCineLesson: () => void;
   onNextCineLesson: () => void;
   onExitCineLesson: () => void;
+  onBuilderPlace: (kind: CustomItemKind) => void;
+  onBuilderUndo: () => void;
+  onBuilderClear: () => void;
+  onBuilderShare: () => void;
   onEnvChanged: (env: EnvironmentSettings) => void;
 }
 
@@ -41,7 +49,9 @@ export class HudController {
   private readonly callbacks: HudCallbacks;
   private env: EnvironmentSettings;
   private settingsOpen = false;
+  private builderOpen = false;
   private toastTimeout: number | null = null;
+  private miniMap!: MiniMapRadar;
 
   // Cached DOM references for fast per-frame updates
   private elModeBtns!: NodeListOf<HTMLButtonElement>;
@@ -117,6 +127,7 @@ export class HudController {
   private elCineScoreTitle!: HTMLElement;
   private elCineScoreBreakdown!: HTMLElement;
   private elCamOsd!: HTMLElement;
+  private elOsdIso!: HTMLElement;
   private elOsdShutter!: HTMLElement;
   private elOsdNdBtn!: HTMLButtonElement;
   private elOsdWeatherBtn!: HTMLButtonElement;
@@ -124,6 +135,9 @@ export class HudController {
   private elPeopleWarn!: HTMLElement;
   private elPeopleWave!: HTMLElement;
   private elPropwashPill!: HTMLElement;
+  private elBuilderBtn!: HTMLButtonElement;
+  private elBuilderBar!: HTMLElement;
+  private elBuilderCount!: HTMLElement;
 
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -206,9 +220,13 @@ export class HudController {
               <option value="park">Training Park &amp; Pads</option>
               <option value="racing">FPV Racing Circuit (10 Gates)</option>
               <option value="technical">Pro 3D Technical Course (16 Gates)</option>
+              <option value="bando">Indoor Bando Warehouse (8 Gates)</option>
+              <option value="mountain">Mountain Ridge &amp; Waterfall Dive</option>
+              <option value="night_city">Night City Skyline</option>
               <option value="cinematic">Cinematic Orbit &amp; Alley</option>
             </select>
             <button class="hud-btn cine-academy-btn" id="hud-cine-btn" title="Interactive Cinematic Shot Lessons">Cine Academy</button>
+            <button class="hud-btn" id="hud-builder-btn" title="Drop custom gates, dive rings &amp; pads anywhere">Build</button>
           </div>
 
           <div class="hud-group hud-interactive">
@@ -260,7 +278,7 @@ export class HudController {
           <div class="camera-osd-strip hud-interactive" id="hud-cam-osd">
             <span><span class="rec-dot"></span>4K 60</span>
             <span id="hud-osd-shutter">1/120</span>
-            <span>ISO 100</span>
+            <span id="hud-osd-iso">ISO 100</span>
             <button class="hud-btn" id="hud-osd-nd" style="padding:2px 8px;font-size:11px;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;" title="Click or press N to swap ND Filter">ND8</button>
             <button class="hud-btn" id="hud-osd-weather" style="padding:2px 8px;font-size:11px;border:1px solid rgba(148,163,184,0.3);color:#e2e8f0;" title="Click to cycle Weather">Partly Cloudy</button>
             <span id="hud-osd-ev" style="font-weight:700;color:#4ade80;">EV +0.4</span>
@@ -334,9 +352,23 @@ export class HudController {
         <div class="toast-sub" id="hud-toast-sub"></div>
       </div>
 
+      <!-- Custom 3D Course Builder Toolbar -->
+      <div class="builder-toolbar hud-interactive" id="hud-builder-bar" style="display:none;">
+        <span style="font-size:11px;font-weight:800;color:#d8b4fe;margin-right:4px;">BUILDER (<span id="hud-builder-count">0</span>)</span>
+        <button class="primary-btn" id="bld-gate" style="padding:5px 10px;font-size:11px;">+ Gate Here</button>
+        <button class="primary-btn" id="bld-ring" style="padding:5px 10px;font-size:11px;background:#a855f7;color:#fff;">+ Dive Ring Here</button>
+        <button class="secondary-btn" id="bld-pad" style="padding:5px 10px;font-size:11px;">+ Pad Below</button>
+        <button class="secondary-btn" id="bld-undo" style="padding:5px 9px;font-size:11px;">Undo</button>
+        <button class="secondary-btn" id="bld-clear" style="padding:5px 9px;font-size:11px;">Clear</button>
+        <button class="secondary-btn" id="bld-share" style="padding:5px 10px;font-size:11px;border-color:#38bdf8;color:#38bdf8;">Copy Share URL</button>
+        <button class="secondary-btn" id="bld-close" style="padding:5px 9px;font-size:11px;">Done</button>
+      </div>
+
       <!-- Bottom Telemetry, Sticks & Power -->
       <div class="hud-bottom">
-        <div class="telemetry-panel">
+        <div class="bottom-left-stack">
+          <canvas class="minimap-canvas" id="hud-minimap"></canvas>
+          <div class="telemetry-panel">
           <div class="telem-cell">
             <span class="telem-label">ALT</span>
             <span class="telem-value"><span id="t-alt">0.0</span><span class="telem-unit">m</span></span>
@@ -356,6 +388,7 @@ export class HudController {
           <div class="telem-cell" style="grid-column: span 2;">
             <span class="telem-label">WIND</span>
             <span class="telem-value" style="font-size:14px;" id="t-wind">2.5 m/s · 045°</span>
+          </div>
           </div>
         </div>
 
@@ -470,6 +503,7 @@ export class HudController {
     this.elCineScoreTitle = this.root.querySelector<HTMLElement>('#hud-cine-score-title')!;
     this.elCineScoreBreakdown = this.root.querySelector<HTMLElement>('#hud-cine-score-breakdown')!;
     this.elCamOsd = this.root.querySelector<HTMLElement>('#hud-cam-osd')!;
+    this.elOsdIso = this.root.querySelector<HTMLElement>('#hud-osd-iso')!;
     this.elOsdShutter = this.root.querySelector<HTMLElement>('#hud-osd-shutter')!;
     this.elOsdNdBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-nd')!;
     this.elOsdWeatherBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-weather')!;
@@ -477,6 +511,10 @@ export class HudController {
     this.elPeopleWarn = this.root.querySelector<HTMLElement>('#hud-people-warn')!;
     this.elPeopleWave = this.root.querySelector<HTMLElement>('#hud-people-wave')!;
     this.elPropwashPill = this.root.querySelector<HTMLElement>('#hud-propwash')!;
+    this.elBuilderBtn = this.root.querySelector<HTMLButtonElement>('#hud-builder-btn')!;
+    this.elBuilderBar = this.root.querySelector<HTMLElement>('#hud-builder-bar')!;
+    this.elBuilderCount = this.root.querySelector<HTMLElement>('#hud-builder-count')!;
+    this.miniMap = new MiniMapRadar(this.root.querySelector<HTMLCanvasElement>('#hud-minimap')!);
 
     // Event bindings
     this.elModeBtns.forEach((btn) => {
@@ -540,6 +578,23 @@ export class HudController {
     this.root.querySelector('#hud-cine-sc-retry')?.addEventListener('click', () => this.callbacks.onRestartCineLesson());
     this.root.querySelector('#hud-cine-sc-next')?.addEventListener('click', () => this.callbacks.onNextCineLesson());
     this.root.querySelector('#hud-cine-exit')?.addEventListener('click', () => this.callbacks.onExitCineLesson());
+
+    this.elBuilderBtn.addEventListener('click', () => {
+      this.builderOpen = !this.builderOpen;
+      this.elBuilderBar.style.display = this.builderOpen ? 'flex' : 'none';
+      this.elBuilderBtn.className = this.builderOpen ? 'hud-btn active' : 'hud-btn';
+    });
+    this.root.querySelector('#bld-gate')?.addEventListener('click', () => this.callbacks.onBuilderPlace('g'));
+    this.root.querySelector('#bld-ring')?.addEventListener('click', () => this.callbacks.onBuilderPlace('r'));
+    this.root.querySelector('#bld-pad')?.addEventListener('click', () => this.callbacks.onBuilderPlace('p'));
+    this.root.querySelector('#bld-undo')?.addEventListener('click', () => this.callbacks.onBuilderUndo());
+    this.root.querySelector('#bld-clear')?.addEventListener('click', () => this.callbacks.onBuilderClear());
+    this.root.querySelector('#bld-share')?.addEventListener('click', () => this.callbacks.onBuilderShare());
+    this.root.querySelector('#bld-close')?.addEventListener('click', () => {
+      this.builderOpen = false;
+      this.elBuilderBar.style.display = 'none';
+      this.elBuilderBtn.className = 'hud-btn';
+    });
   }
 
   public showToast(title: string, subtitle: string): void {
@@ -673,6 +728,11 @@ export class HudController {
           <input type="checkbox" id="set-trail" ${e.showFlightTrail ? 'checked' : ''} />
         </label>
 
+        <label class="setting-row-inline" style="cursor:pointer;">
+          <span>DJI Fly Mini-Map Radar</span>
+          <input type="checkbox" id="set-minimap" ${e.showMiniMap ? 'checked' : ''} />
+        </label>
+
         <hr style="border:none;border-top:1px solid rgba(148,163,184,0.18);margin:12px 0;" />
 
         <label class="setting-row-inline" style="cursor:pointer;">
@@ -776,6 +836,7 @@ export class HudController {
     bindChk('#set-rot', 'showRuleOfThirds');
     bindChk('#set-sticks', 'showStickOverlay');
     bindChk('#set-trail', 'showFlightTrail');
+    bindChk('#set-minimap', 'showMiniMap');
     bindChk('#set-sound', 'soundEnabled');
   }
 
@@ -796,6 +857,10 @@ export class HudController {
     exposure: ExposureReadout;
     peopleTooClose: boolean;
     peopleWaving: boolean;
+    gates: RaceGate[];
+    pads: LandingPad[];
+    peopleMarkers: Array<{ x: number; z: number; ducking: boolean }>;
+    customItemCount: number;
   }): void {
     const {
       state,
@@ -814,6 +879,10 @@ export class HudController {
       exposure,
       peopleTooClose,
       peopleWaving,
+      gates,
+      pads,
+      peopleMarkers,
+      customItemCount,
     } = params;
     this.env = env;
 
@@ -857,8 +926,19 @@ export class HudController {
     this.elGimbalBadge.style.display = 'flex';
     this.elCamOsd.style.display = 'flex';
     this.elOsdShutter.textContent = exposure.shutterLabel;
+    this.elOsdIso.textContent = course.scenario === 'night_city' ? 'ISO 1600' : 'ISO 100';
     this.elOsdNdBtn.textContent = exposure.ndLabel;
     this.elOsdWeatherBtn.textContent = WEATHER_LABELS[env.weather];
+    this.elBuilderCount.textContent = String(customItemCount);
+
+    this.miniMap.update({
+      visible: env.showMiniMap,
+      state,
+      gates,
+      activeGateIndex: course.activeGateIndex,
+      pads,
+      people: peopleMarkers,
+    });
 
     if (exposure.status === 'over') {
       this.elOsdEv.textContent = `${exposure.evLabel} OVER (Try ${ND_LABELS[exposure.recommendedNd]})`;

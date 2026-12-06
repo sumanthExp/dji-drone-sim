@@ -43,6 +43,9 @@ export class SceneBuilder {
   private readonly clouds: CloudItem[] = [];
   private lighthouseBeam: THREE.Group | null = null;
   private waterMesh: THREE.Mesh | null = null;
+  private waterfallTex: THREE.CanvasTexture | null = null;
+  private nightStars: THREE.Points | null = null;
+  private forceNight = false;
 
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
@@ -63,9 +66,35 @@ export class SceneBuilder {
     this.setupLightingAndSky();
     this.setupBaseTerrain();
     this.setupClouds();
+    this.setupStarfield();
     this.currentWeather = initialWeather;
     this.setTimeOfDay(initialTimeOfDay, initialWeather);
     this.scene.add(this.scenarioGroup);
+  }
+
+  private setupStarfield(): void {
+    const count = 420;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.44; // upper hemisphere only
+      const r = 560;
+      pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      pos[i * 3 + 1] = r * Math.cos(phi);
+      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xe2ecff,
+      size: 2.2,
+      transparent: true,
+      opacity: 0.85,
+      fog: false,
+    });
+    this.nightStars = new THREE.Points(geo, mat);
+    this.nightStars.visible = false;
+    this.scene.add(this.nightStars);
   }
 
   public getTextures(): WorldTextures {
@@ -118,7 +147,25 @@ export class SceneBuilder {
     const ctx = skyCanvas.getContext('2d')!;
     const grad = ctx.createLinearGradient(0, 0, 0, 256);
 
-    if (weather === 'snow') {
+    if (this.nightStars) this.nightStars.visible = this.forceNight;
+
+    if (this.forceNight) {
+      grad.addColorStop(0.0, '#040814');
+      grad.addColorStop(0.35, '#0b1530');
+      grad.addColorStop(0.55, '#19264a');
+      grad.addColorStop(1.0, '#080c16');
+
+      this.scene.background = new THREE.Color(0x091124);
+      this.scene.fog = new THREE.FogExp2(0x0d1730, 0.0028);
+      this.sunLight.position.set(-120, 140, -80);
+      this.sunLight.color.setHex(0x88b4ff);
+      this.sunLight.intensity = 0.72;
+      this.hemiLight.color.setHex(0x3a528a);
+      this.hemiLight.groundColor.setHex(0x131926);
+      this.hemiLight.intensity = 0.62;
+      this.sunDisc.visible = true;
+      (this.sunDisc.material as THREE.MeshBasicMaterial).color.setHex(0xdce8ff);
+    } else if (weather === 'snow') {
       grad.addColorStop(0.0, '#6c85a3');
       grad.addColorStop(0.38, '#a6bdd4');
       grad.addColorStop(0.58, '#dce7f2');
@@ -235,9 +282,13 @@ export class SceneBuilder {
       (this.sunDisc.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
     }
 
-    // Snow-blanketed ground in snowfall weather vs lush meadow grass otherwise
+    // Snow-blanketed ground in snowfall weather vs dark city tarmac at night vs meadow grass
     if (this.groundMat) {
-      if (weather === 'snow') {
+      if (this.forceNight) {
+        this.groundMat.map = this.textures.asphaltMap;
+        this.groundMat.color.setHex(0x3b4252);
+        this.groundMat.roughness = 0.85;
+      } else if (weather === 'snow') {
         this.groundMat.map = null;
         this.groundMat.color.setHex(0xe4edf5);
         this.groundMat.roughness = 0.78;
@@ -249,19 +300,21 @@ export class SceneBuilder {
       this.groundMat.needsUpdate = true;
     }
 
-    // Darken clouds in overcast/rain, brighten in snow
+    // Darken clouds in night/overcast/rain, brighten in snow
     for (const c of this.clouds) {
       for (const child of c.group.children) {
         const mesh = child as THREE.Mesh;
         const m = mesh.material as THREE.MeshStandardMaterial;
         m.color.setHex(
-          weather === 'rain'
-            ? 0x5c6878
-            : weather === 'overcast'
-              ? 0xb4bec9
-              : weather === 'snow'
-                ? 0xeef5fc
-                : 0xffffff
+          this.forceNight
+            ? 0x1e2b45
+            : weather === 'rain'
+              ? 0x5c6878
+              : weather === 'overcast'
+                ? 0xb4bec9
+                : weather === 'snow'
+                  ? 0xeef5fc
+                  : 0xffffff
         );
       }
     }
@@ -376,13 +429,16 @@ export class SceneBuilder {
     this.windSocks.length = 0;
     this.lighthouseBeam = null;
     this.waterMesh = null;
+    this.waterfallTex = null;
+    this.forceNight = scenario === 'night_city';
+    this.setTimeOfDay(this.currentTimeOfDay, this.currentWeather);
 
     const obstacles: WorldObstacle[] = [];
     const gates: RaceGate[] = [];
     const pads: LandingPad[] = [];
     const homePosition = new THREE.Vector3(0, 0.08, 0);
 
-    // Textured asphalt launch apron + curb border
+    // Textured asphalt launch apron
     const apron = new THREE.Mesh(
       new THREE.BoxGeometry(11, 0.04, 15),
       new THREE.MeshStandardMaterial({
@@ -394,7 +450,7 @@ export class SceneBuilder {
     apron.receiveShadow = true;
     this.scenarioGroup.add(apron);
 
-    // Launch Home Pad + Windsock always present
+    // Launch Home Pad + Windsock
     this.addLandingPad(
       {
         id: 'home',
@@ -407,7 +463,9 @@ export class SceneBuilder {
       pads,
       obstacles
     );
-    this.addWindSock(new THREE.Vector3(6.5, 0, -4.5), obstacles);
+    if (scenario !== 'bando') {
+      this.addWindSock(new THREE.Vector3(6.5, 0, -4.5), obstacles);
+    }
 
     if (scenario === 'park') {
       this.buildParkScenario(obstacles, gates, pads);
@@ -415,11 +473,62 @@ export class SceneBuilder {
       this.buildRacingScenario(obstacles, gates, pads);
     } else if (scenario === 'technical') {
       this.buildTechnicalScenario(obstacles, gates, pads);
+    } else if (scenario === 'bando') {
+      this.buildBandoWarehouseScenario(obstacles, gates, pads);
+    } else if (scenario === 'mountain') {
+      this.buildMountainWaterfallScenario(obstacles, gates, pads);
+    } else if (scenario === 'night_city') {
+      this.buildNightCityScenario(obstacles, gates, pads);
     } else {
       this.buildCinematicScenario(obstacles, gates, pads);
     }
 
     return { scenario, homePosition, obstacles, gates, pads };
+  }
+
+  /** Dynamic helper used by the 3D Custom Course Builder to drop live gates & rings */
+  public addCustomGate(
+    id: number,
+    center: THREE.Vector3,
+    rotationY: number,
+    isHorizontalRing: boolean,
+    gates: RaceGate[],
+    obstacles: WorldObstacle[]
+  ): void {
+    this.addRaceGate(
+      id,
+      center,
+      rotationY,
+      isHorizontalRing ? 7.2 : 6.4,
+      isHorizontalRing ? 7.2 : 5.2,
+      gates,
+      obstacles,
+      isHorizontalRing ? Math.PI / 2 : 0,
+      0,
+      isHorizontalRing ? 'CUSTOM RING' : 'CUSTOM GATE'
+    );
+  }
+
+  /** Dynamic helper used by the 3D Custom Course Builder to drop live helipads */
+  public addCustomPad(
+    id: string,
+    name: string,
+    position: THREE.Vector3,
+    pads: LandingPad[],
+    obstacles: WorldObstacle[]
+  ): void {
+    this.addLandingPad(
+      {
+        id,
+        name,
+        position: position.clone(),
+        radius: 2.1,
+        difficulty: 'Medium',
+      },
+      0.12,
+      pads,
+      obstacles
+    );
   }
 
   private addWaterPlane(center: THREE.Vector3, width: number, depth: number): void {
@@ -808,6 +917,371 @@ export class SceneBuilder {
     }
   }
 
+  private buildBandoWarehouseScenario(
+    obstacles: WorldObstacle[],
+    gates: RaceGate[],
+    pads: LandingPad[]
+  ): void {
+    // Industrial concrete warehouse floor slab (86m wide x 116m deep, ceiling at 18m)
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(86, 0.1, 116),
+      new THREE.MeshStandardMaterial({ map: this.textures.concreteMap, color: 0x6b7280, roughness: 0.9 })
+    );
+    floor.position.set(0, 0.03, -46);
+    floor.receiveShadow = true;
+    this.scenarioGroup.add(floor);
+
+    const wallH = 18;
+    // Left, Right & Far Back concrete walls (leaving large broken windows/doors & skylight trusses!)
+    this.addArchitecturalBuilding(
+      new THREE.Vector3(-42, wallH * 0.5, -46),
+      new THREE.Vector3(2, wallH, 114),
+      'concrete',
+      'Warehouse West Wall',
+      obstacles
+    );
+    this.addArchitecturalBuilding(
+      new THREE.Vector3(42, wallH * 0.5, -46),
+      new THREE.Vector3(2, wallH, 114),
+      'concrete',
+      'Warehouse East Wall',
+      obstacles
+    );
+    this.addArchitecturalBuilding(
+      new THREE.Vector3(0, wallH * 0.5, -103),
+      new THREE.Vector3(84, wallH, 2),
+      'concrete',
+      'Warehouse North Wall',
+      obstacles
+    );
+
+    // Overhead steel roof trusses / rafters (leaving open skylight gaps for sunlight & punch-outs!)
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.4 });
+    for (let z = -10; z >= -96; z -= 14) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(82, 0.85, 0.85), steelMat);
+      beam.position.set(0, wallH - 0.5, z);
+      beam.castShadow = true;
+      this.scenarioGroup.add(beam);
+      obstacles.push({
+        type: 'box',
+        min: new THREE.Vector3(-41, wallH - 1.0, z - 0.45),
+        max: new THREE.Vector3(41, wallH, z + 0.45),
+        label: 'Roof Steel Truss',
+      });
+    }
+
+    // Interior concrete columns (classic bando obstacle grid!)
+    for (const x of [-18, 18]) {
+      for (const z of [-24, -52, -80]) {
+        this.addArchitecturalBuilding(
+          new THREE.Vector3(x, wallH * 0.5, z),
+          new THREE.Vector3(2.4, wallH, 2.4),
+          'concrete',
+          'Bando Column',
+          obstacles
+        );
+      }
+    }
+
+    // Colorful industrial shipping containers (fly around, over, or land on top!)
+    const containers: Array<{ pos: [number, number, number]; size: [number, number, number]; color: number; pad?: boolean }> = [
+      { pos: [-28, 2.1, -34], size: [4.2, 4.2, 11], color: 0xc2410c, pad: true },
+      { pos: [28, 2.1, -38], size: [4.2, 4.2, 11], color: 0x1d4ed8, pad: true },
+      { pos: [0, 2.1, -56], size: [11, 4.2, 4.2], color: 0x0f766e },
+      { pos: [0, 6.3, -56], size: [11, 4.2, 4.2], color: 0xb91c1c, pad: true }, // Stacked double container!
+      { pos: [-26, 2.1, -74], size: [4.2, 4.2, 12], color: 0xa16207 },
+      { pos: [26, 2.1, -74], size: [4.2, 4.2, 12], color: 0x374151 },
+    ];
+    for (const c of containers) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(...c.size),
+        new THREE.MeshStandardMaterial({ color: c.color, roughness: 0.65, metalness: 0.25 })
+      );
+      mesh.position.set(...c.pos);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.scenarioGroup.add(mesh);
+      obstacles.push({
+        type: 'box',
+        min: new THREE.Vector3(c.pos[0] - c.size[0] / 2, c.pos[1] - c.size[1] / 2, c.pos[2] - c.size[2] / 2),
+        max: new THREE.Vector3(c.pos[0] + c.size[0] / 2, c.pos[1] + c.size[1] / 2, c.pos[2] + c.size[2] / 2),
+        label: 'Shipping Container',
+      });
+      if (c.pad) {
+        const topY = c.pos[1] + c.size[1] * 0.5;
+        this.addLandingPad(
+          {
+            id: `container-${c.pos[0]}-${c.pos[2]}`,
+            name: `Container Roof Pad (${topY.toFixed(1)}m)`,
+            position: new THREE.Vector3(c.pos[0], topY + 0.08, c.pos[2]),
+            radius: 1.75,
+            difficulty: topY > 6 ? 'Hard' : 'Medium',
+          },
+          0.08,
+          pads,
+          obstacles
+        );
+      }
+    }
+
+    // Elevated Steel Mezzanine Bridge spanning the back hall (fly under at 3.5m or over at 11m!)
+    this.addArchitecturalBuilding(
+      new THREE.Vector3(0, 7.2, -88),
+      new THREE.Vector3(34, 1.2, 8),
+      'concrete',
+      'Mezzanine Deck',
+      obstacles
+    );
+
+    // 8 Tight Indoor Cinewhoop / Bando Gates
+    const bandoGates: Array<{ pos: [number, number, number]; rotY: number; w?: number; h?: number; tag?: string }> = [
+      { pos: [0, 3.6, -24], rotY: 0, w: 6.2, h: 4.8, tag: 'BAY ENTRY' },
+      { pos: [-10, 4.4, -40], rotY: 0.35, w: 5.8, h: 4.8, tag: 'PILLAR GAP' },
+      { pos: [0, 12.0, -56], rotY: 0, w: 6.4, h: 4.8, tag: 'OVER STACK ↑' },
+      { pos: [12, 4.2, -74], rotY: -0.4, w: 5.8, h: 4.8, tag: 'DIVE GAP ↓' },
+      { pos: [0, 3.6, -88], rotY: Math.PI / 2, w: 6.2, h: 4.6, tag: 'UNDER MEZZANINE' },
+      { pos: [-28, 9.5, -60], rotY: Math.PI, w: 6.0, h: 4.8, tag: 'WEST AISLE' },
+      { pos: [-28, 7.2, -24], rotY: Math.PI - 0.3, w: 6.0, h: 4.8, tag: 'CONTAINERS' },
+      { pos: [26, 7.2, -20], rotY: -2.5, w: 6.2, h: 4.8, tag: 'HAIRPIN FINISH' },
+    ];
+    bandoGates.forEach((g, idx) => {
+      this.addRaceGate(idx, new THREE.Vector3(...g.pos), g.rotY, g.w ?? 6.0, g.h ?? 4.8, gates, obstacles, 0, 0, g.tag);
+    });
+  }
+
+  private buildMountainWaterfallScenario(
+    obstacles: WorldObstacle[],
+    gates: RaceGate[],
+    pads: LandingPad[]
+  ): void {
+    // Shimmering alpine canyon basin lake at foot of waterfall
+    this.addWaterPlane(new THREE.Vector3(0, 0.04, -78), 110, 96);
+
+    // Towering sculpted alpine cliff massif rising to 76m!
+    const rockMat = new THREE.MeshStandardMaterial({
+      map: this.textures.concreteMap,
+      color: 0x5c6268,
+      roughness: 0.92,
+      flatShading: true,
+    });
+    const cliffBlocks: Array<{ pos: [number, number, number]; size: [number, number, number]; label: string }> = [
+      { pos: [-38, 28, -118], size: [44, 56, 36], label: 'West Alpine Cliff' },
+      { pos: [38, 32, -118], size: [44, 64, 36], label: 'East Alpine Cliff' },
+      { pos: [0, 35, -126], size: [44, 70, 26], label: 'Waterfall Cliff Wall' },
+      { pos: [-54, 16, -78], size: [26, 32, 46], label: 'West Canyon Ridge' },
+      { pos: [54, 19, -78], size: [26, 38, 46], label: 'East Canyon Ridge' },
+    ];
+    for (const cb of cliffBlocks) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(...cb.size), rockMat);
+      m.position.set(...cb.pos);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scenarioGroup.add(m);
+      obstacles.push({
+        type: 'box',
+        min: new THREE.Vector3(cb.pos[0] - cb.size[0] / 2, cb.pos[1] - cb.size[1] / 2, cb.pos[2] - cb.size[2] / 2),
+        max: new THREE.Vector3(cb.pos[0] + cb.size[0] / 2, cb.pos[1] + cb.size[1] / 2, cb.pos[2] + cb.size[2] / 2),
+        label: cb.label,
+      });
+    }
+
+    // Animated cascading 3D Waterfall ribbon pouring down the 70m cliff into the lake!
+    const wfCanvas = document.createElement('canvas');
+    wfCanvas.width = 128;
+    wfCanvas.height = 256;
+    const wctx = wfCanvas.getContext('2d')!;
+    const wgrad = wctx.createLinearGradient(0, 0, 128, 0);
+    wgrad.addColorStop(0.0, 'rgba(186,230,253,0.15)');
+    wgrad.addColorStop(0.25, 'rgba(224,242,254,0.88)');
+    wgrad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+    wgrad.addColorStop(0.75, 'rgba(186,230,253,0.85)');
+    wgrad.addColorStop(1.0, 'rgba(186,230,253,0.15)');
+    wctx.fillStyle = wgrad;
+    wctx.fillRect(0, 0, 128, 256);
+    for (let i = 0; i < 160; i++) {
+      wctx.fillStyle = 'rgba(255,255,255,0.45)';
+      wctx.fillRect(18 + Math.random() * 92, Math.random() * 256, 3, 18 + Math.random() * 28);
+    }
+    this.waterfallTex = new THREE.CanvasTexture(wfCanvas);
+    this.waterfallTex.wrapS = THREE.RepeatWrapping;
+    this.waterfallTex.wrapT = THREE.RepeatWrapping;
+    this.waterfallTex.repeat.set(1, 3);
+    const waterfallMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 70),
+      new THREE.MeshBasicMaterial({
+        map: this.waterfallTex,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+      })
+    );
+    waterfallMesh.position.set(0, 35, -112.5);
+    this.scenarioGroup.add(waterfallMesh);
+
+    // Frothy splash foam ring at base of waterfall
+    const foam = new THREE.Mesh(
+      new THREE.CylinderGeometry(11, 14, 1.2, 24),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.55 })
+    );
+    foam.position.set(0, 0.6, -110);
+    this.scenarioGroup.add(foam);
+
+    // High-altitude Cliff Overlook Landing Pad (70m!) + West Ridge Pad (32m)
+    this.addLandingPad(
+      {
+        id: 'cliff-summit-pad',
+        name: 'Waterfall Summit Pad (70m)',
+        position: new THREE.Vector3(0, 70.08, -122),
+        radius: 2.5,
+        difficulty: 'Hard',
+      },
+      0.08,
+      pads,
+      obstacles
+    );
+    this.addLandingPad(
+      {
+        id: 'west-ridge-pad',
+        name: 'West Ridge Overlook (32m)',
+        position: new THREE.Vector3(-48, 32.08, -72),
+        radius: 2.2,
+        difficulty: 'Medium',
+      },
+      0.08,
+      pads,
+      obstacles
+    );
+
+    // 10 Mountain Ridge-Surfing & 70m Waterfall Vertical Dive Gates!
+    const mtnGates: Array<{ pos: [number, number, number]; rotY: number; pitchX?: number; w?: number; h?: number; tag?: string }> = [
+      { pos: [0, 8, -26], rotY: 0, w: 7.5, h: 6.0, tag: 'VALLEY LAUNCH' },
+      { pos: [-26, 22, -52], rotY: 0.5, w: 7.5, h: 6.0, tag: 'CLIMB RIDGE ↑' },
+      { pos: [-38, 42, -82], rotY: 0.25, w: 7.5, h: 6.0, tag: 'SURF WEST WALL' },
+      { pos: [-24, 64, -104], rotY: -0.9, w: 7.5, h: 6.0, tag: 'SUMMIT CREST' },
+      { pos: [0, 75, -112], rotY: -Math.PI / 2, w: 8.0, h: 6.4, tag: 'OVER WATERFALL' },
+      // Epic 70m vertical cliff dive right beside the cascading waterfall!
+      { pos: [14, 58, -104], rotY: 0, pitchX: -Math.PI / 2, w: 8.4, h: 8.4, tag: 'CLIFF DIVE ↓' },
+      { pos: [14, 34, -104], rotY: 0, pitchX: -Math.PI / 2, w: 8.4, h: 8.4, tag: 'WATERFALL DROP ↓' },
+      { pos: [14, 11, -92], rotY: Math.PI, w: 7.8, h: 6.2, tag: 'LAKE PULLOUT' },
+      { pos: [30, 14, -56], rotY: Math.PI - 0.3, w: 7.5, h: 6.0, tag: 'EAST CANYON' },
+      { pos: [16, 7, -22], rotY: Math.PI - 0.7, w: 7.5, h: 6.0, tag: 'VALLEY RETURN' },
+    ];
+    mtnGates.forEach((g, idx) => {
+      this.addRaceGate(idx, new THREE.Vector3(...g.pos), g.rotY, g.w ?? 7.5, g.h ?? 6.0, gates, obstacles, g.pitchX ?? 0, 0, g.tag);
+    });
+
+    // Alpine pines along the valley floor
+    for (const [x, z] of [
+      [-22, -16], [-32, -32], [22, -18], [34, -34], [-18, 16], [20, 18], [-44, -22], [44, -26],
+    ]) {
+      this.addRealisticTree(new THREE.Vector3(x, 0, z), 1.3, obstacles);
+    }
+  }
+
+  private buildNightCityScenario(
+    obstacles: WorldObstacle[],
+    gates: RaceGate[],
+    pads: LandingPad[]
+  ): void {
+    // Illuminated Night City Skyscrapers lining a glowing downtown boulevard!
+    const towers: Array<{ pos: [number, number, number]; size: [number, number, number]; name: string; neon?: number; pad?: boolean }> = [
+      { pos: [-26, 18, -34], size: [16, 36, 16], name: 'Cyan Plaza Tower', neon: 0x38bdf8, pad: true },
+      { pos: [26, 22, -34], size: [16, 44, 16], name: 'Magenta Spire', neon: 0xf43f5e, pad: true },
+      { pos: [-28, 25, -72], size: [18, 50, 18], name: 'Metro West Tower', neon: 0xa855f7 },
+      { pos: [28, 20, -72], size: [18, 40, 18], name: 'Amber Exchange', neon: 0xf59e0b, pad: true },
+      { pos: [-24, 15, -110], size: [16, 30, 16], name: 'North-West Lofts', neon: 0x22c55e },
+      { pos: [24, 28, -110], size: [16, 56, 16], name: 'Skyline Apex', neon: 0x38bdf8 },
+      { pos: [0, 30, -142], size: [26, 60, 16], name: 'Downtown Centerpiece', neon: 0xec4899 },
+    ];
+
+    for (const t of towers) {
+      this.addArchitecturalBuilding(
+        new THREE.Vector3(...t.pos),
+        new THREE.Vector3(...t.size),
+        'glass',
+        t.name,
+        obstacles
+      );
+      const topY = t.pos[1] + t.size[1] * 0.5;
+      // Glowing neon skyline trim band near top of each skyscraper!
+      if (t.neon) {
+        const neonMat = new THREE.MeshBasicMaterial({ color: t.neon });
+        const neonBand = new THREE.Mesh(
+          new THREE.BoxGeometry(t.size[0] + 0.35, 0.7, t.size[2] + 0.35),
+          neonMat
+        );
+        neonBand.position.set(t.pos[0], topY - 1.2, t.pos[2]);
+        this.scenarioGroup.add(neonBand);
+
+        // Glowing neon rooftop billboard facing the boulevard
+        const board = new THREE.Mesh(
+          new THREE.BoxGeometry(t.size[0] * 0.65, 3.2, 0.35),
+          neonMat
+        );
+        board.position.set(t.pos[0], t.pos[1] * 0.75, t.pos[2] + t.size[2] * 0.5 + 0.35);
+        this.scenarioGroup.add(board);
+      }
+      if (t.pad) {
+        this.addLandingPad(
+          {
+            id: `night-${t.name}`,
+            name: `${t.name} Helipad (${topY.toFixed(0)}m)`,
+            position: new THREE.Vector3(t.pos[0], topY + 0.08, t.pos[2]),
+            radius: 2.5,
+            difficulty: 'Hard',
+          },
+          0.08,
+          pads,
+          obstacles
+        );
+      }
+    }
+
+    // Glowing boulevard center road markings & warm streetlamps
+    const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.3 });
+    const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    for (let z = -12; z >= -124; z -= 18) {
+      const dash = new THREE.Mesh(
+        new THREE.BoxGeometry(0.4, 0.03, 7),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+      );
+      dash.position.set(0, 0.04, z);
+      this.scenarioGroup.add(dash);
+
+      for (const sx of [-12, 12]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 7.5, 8), lampPoleMat);
+        pole.position.set(sx, 3.75, z);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 10), lampBulbMat);
+        bulb.position.set(sx + (sx > 0 ? -0.9 : 0.9), 7.5, z);
+        this.scenarioGroup.add(pole, bulb);
+        obstacles.push({
+          type: 'cylinder',
+          center: new THREE.Vector3(sx, 0, z),
+          radius: 0.22,
+          height: 7.6,
+          label: 'Streetlamp',
+        });
+      }
+    }
+
+    // 10 Neon Skyline Canyon Gates
+    const nightGates: Array<{ pos: [number, number, number]; rotY: number; tag?: string }> = [
+      { pos: [0, 6.5, -24], rotY: 0, tag: 'AVENUE LAUNCH' },
+      { pos: [0, 14.0, -52], rotY: 0, tag: 'MIDTOWN CLIMB' },
+      { pos: [0, 22.0, -88], rotY: 0, tag: 'NEON CANYON' },
+      { pos: [0, 32.0, -120], rotY: 0, tag: 'HIGH SKYLINE' },
+      { pos: [32, 36.0, -128], rotY: -Math.PI / 2, tag: 'APEX TURN' },
+      { pos: [48, 28.0, -92], rotY: Math.PI, tag: 'EAST CORRIDOR' },
+      { pos: [46, 18.0, -52], rotY: Math.PI, tag: 'SPIRE SWEEP' },
+      { pos: [26, 10.0, -14], rotY: Math.PI + 0.7, tag: 'DOWNTOWN DROP' },
+      { pos: [-16, 12.0, -14], rotY: Math.PI - 0.8, tag: 'CROSSOVER' },
+      { pos: [-10, 6.0, -4], rotY: 0.5, tag: 'FINAL APPROACH' },
+    ];
+    nightGates.forEach((g, idx) => {
+      this.addRaceGate(idx, new THREE.Vector3(...g.pos), g.rotY, 7.2, 5.8, gates, obstacles, 0, 0, g.tag);
+    });
+  }
+
   private buildCinematicScenario(
     obstacles: WorldObstacle[],
     gates: RaceGate[],
@@ -1143,10 +1617,10 @@ export class SceneBuilder {
       sideBar.castShadow = true;
       group.add(sideBar);
 
-      // Vertical support legs only for upright gates (so horizontal climb/dive rings stay unobstructed!)
+      // Vertical support legs only for low/mid upright gates (high cliff/skyline gates float cleanly!)
       if (!isHorizontalShaft && Math.abs(rollZ) < 0.05) {
         const bottomWorldY = center.y - height * 0.5 - frameThickness;
-        if (bottomWorldY > 0.1) {
+        if (bottomWorldY > 0.1 && bottomWorldY < 18) {
           const leg = new THREE.Mesh(
             new THREE.CylinderGeometry(0.14, 0.18, bottomWorldY, 8),
             darkMat
@@ -1415,10 +1889,13 @@ export class SceneBuilder {
       if (c.group.position.z < -340) c.group.position.z = 340;
     }
 
-    // Animate shimmering water wave normal scroll
+    // Animate shimmering water wave normal scroll & cascading 3D waterfall
     if (this.waterMesh) {
       this.textures.waterNormalMap.offset.x = (timeSec * 0.035) % 1;
       this.textures.waterNormalMap.offset.y = (timeSec * 0.022) % 1;
+    }
+    if (this.waterfallTex) {
+      this.waterfallTex.offset.y = (timeSec * 0.68) % 1;
     }
 
     // Rotate lighthouse searchlight beam slowly

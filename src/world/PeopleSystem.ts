@@ -112,6 +112,14 @@ export class PeopleSystem {
     }
   }
 
+  public getPeopleMarkers(): Array<{ x: number; z: number; ducking: boolean }> {
+    return this.people.map((p) => ({
+      x: p.group.position.x,
+      z: p.group.position.z,
+      ducking: p.mood === 'ducking',
+    }));
+  }
+
   private addPerson(
     waypoints: THREE.Vector3[],
     speed: number,

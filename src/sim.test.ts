@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { CinematicCoach } from './course/CinematicCoach';
 import { CourseManager } from './course/CourseManager';
+import { decodeCustomCourse, encodeCustomCourse } from './course/CustomCourseBuilder';
 import {
   applyDeadzoneAndExpo,
   applyStickModeChange,
@@ -47,6 +48,7 @@ const calmEnv: EnvironmentSettings = {
   showRuleOfThirds: true,
   showStickOverlay: true,
   showFlightTrail: false,
+  showMiniMap: true,
   soundEnabled: false,
   soundVolume: 0,
 };
@@ -370,5 +372,16 @@ describe('Weather & ND Filter optical exposure + gimbal dial in Acro', () => {
     expect(snowWindy.state.batteryPercent).toBeLessThan(calmWarm.state.batteryPercent);
     expect(snowWindy.state.batteryVoltage).toBeLessThan(calmWarm.state.batteryVoltage);
     expect(snowWindy.state.currentAmps).toBeGreaterThan(calmWarm.state.currentAmps);
+  });
+
+  it('encodes and decodes shareable custom course URLs losslessly', () => {
+    const items = [
+      { k: 'g' as const, x: 12.4, y: 6.5, z: -28.2, ry: 0.45 },
+      { k: 'r' as const, x: -8.0, y: 18.0, z: -42.5, ry: 0 },
+      { k: 'p' as const, x: 20.0, y: 0.1, z: -15.5, ry: 0 },
+    ];
+    const encoded = encodeCustomCourse(items);
+    const decoded = decodeCustomCourse(encoded);
+    expect(decoded).toEqual(items);
   });
 });

@@ -18,6 +18,15 @@ A browser-based 3D drone flight simulator built with **Three.js + TypeScript + W
 ### Snowfall Alpine Weather, ND16 Filter & Animated Pedestrians
 ![Snowfall Alpine with ND16](screenshots/04-snowfall-alpine.png)
 
+### Indoor Bando Warehouse (Avata 2 Cinewhoop Practice & Mini-Map Radar)
+![Indoor Bando Warehouse](screenshots/05-bando-warehouse.png)
+
+### Mountain Ridge & 70m Waterfall Cliff Dive
+![Mountain Ridge & Waterfall Dive](screenshots/06-mountain-waterfall.png)
+
+### Night City Skyline (DJI Mini 4 Pro & Neon Canyon)
+![Night City Skyline](screenshots/07-night-city-skyline.png)
+
 ## Features
 
 - **Real DJI Drone Profiles:** Official speed, climb/descent, thrust-to-weight, wind sensitivity, and battery voltage specs for **DJI Avata 2**, **DJI Neo**, **DJI Mini 4 Pro**, and **DJI FPV / 5" O4 Freestyle**.

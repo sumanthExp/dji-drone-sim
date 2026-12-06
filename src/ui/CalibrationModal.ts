@@ -1,4 +1,5 @@
 import {
+  applyDeadzoneAndExpo,
   ControllerManager,
   formatTriggerLabel,
   GamepadSnapshot,
@@ -327,6 +328,30 @@ export class CalibrationModal {
       }
     }
 
+    // Move live stick dot on the Betaflight-style Rate Curve graph
+    const dotEl = this.root.querySelector<SVGCircleElement>('#rate-live-dot');
+    if (dotEl && snap.connected) {
+      const rollCal = cfg.axes.roll;
+      const pitchCal = cfg.axes.pitch;
+      const rVal =
+        rollCal.axisIndex >= 0 && rollCal.axisIndex < snap.axes.length
+          ? Math.abs(normalizeCalibratedAxis(snap.axes[rollCal.axisIndex], rollCal))
+          : 0;
+      const pVal =
+        pitchCal.axisIndex >= 0 && pitchCal.axisIndex < snap.axes.length
+          ? Math.abs(normalizeCalibratedAxis(snap.axes[pitchCal.axisIndex], pitchCal))
+          : 0;
+      const stickDeflect = Math.max(rVal, pVal);
+      const rateDeg =
+        applyDeadzoneAndExpo(stickDeflect, cfg.deadzone, cfg.acroRates.expo) *
+        cfg.acroRates.rollMaxDegPerSec;
+      const cx = 26 + stickDeflect * 204;
+      const cy = 108 - Math.min(1, rateDeg / 1000) * 96;
+      dotEl.setAttribute('cx', cx.toFixed(1));
+      dotEl.setAttribute('cy', cy.toFixed(1));
+      dotEl.style.opacity = stickDeflect > 0.02 ? '1' : '0.35';
+    }
+
     // Update raw USB axes monitor
     const rawGrid = this.root.querySelector<HTMLElement>('[data-live="raw-axes"]');
     if (rawGrid) {
@@ -512,7 +537,37 @@ export class CalibrationModal {
 
           <div class="grid-2" style="margin-top:12px;">
             <div class="card-box">
-              <div class="section-title" style="margin-top:0;">4. Deadzone, Expo &amp; Acro Rates</div>
+              <div class="section-title" style="margin-top:0;">4. Deadzone, Expo &amp; Betaflight Rate Curve</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
+                <button class="secondary-btn" data-rate-preset="cine" style="font-size:11px;padding:4px 8px;">Cine Smooth</button>
+                <button class="secondary-btn" data-rate-preset="avata2" style="font-size:11px;padding:4px 8px;">Avata 2 Stock</button>
+                <button class="secondary-btn" data-rate-preset="freestyle" style="font-size:11px;padding:4px 8px;">Freestyle</button>
+                <button class="secondary-btn" data-rate-preset="racer" style="font-size:11px;padding:4px 8px;">Pro Racer</button>
+              </div>
+              <svg viewBox="0 0 242 126" style="width:100%;height:122px;background:rgba(2,6,23,0.65);border:1px solid rgba(148,163,184,0.2);border-radius:10px;margin-bottom:10px;">
+                <g stroke="rgba(148,163,184,0.16)" stroke-width="1">
+                  <line x1="26" y1="12" x2="230" y2="12" />
+                  <line x1="26" y1="36" x2="230" y2="36" />
+                  <line x1="26" y1="60" x2="230" y2="60" />
+                  <line x1="26" y1="84" x2="230" y2="84" />
+                  <line x1="26" y1="108" x2="230" y2="108" />
+                  <line x1="77" y1="12" x2="77" y2="108" />
+                  <line x1="128" y1="12" x2="128" y2="108" />
+                  <line x1="179" y1="12" x2="179" y2="108" />
+                </g>
+                <g fill="#94a3b8" font-size="8" font-family="monospace">
+                  <text x="3" y="15">1000</text>
+                  <text x="7" y="63">500</text>
+                  <text x="15" y="111">0</text>
+                  <text x="108" y="121">Stick 50%</text>
+                  <text x="206" y="121">100%</text>
+                </g>
+                <polyline id="rate-curve-yaw" fill="none" stroke="#fbbf24" stroke-width="2" points="${this.buildRatePolyline(cfg.deadzone, cfg.acroRates.expo, cfg.acroRates.yawMaxDegPerSec)}" />
+                <polyline id="rate-curve-rp" fill="none" stroke="#38bdf8" stroke-width="2.4" points="${this.buildRatePolyline(cfg.deadzone, cfg.acroRates.expo, cfg.acroRates.rollMaxDegPerSec)}" />
+                <circle id="rate-live-dot" cx="26" cy="108" r="4" fill="#ffffff" stroke="#38bdf8" stroke-width="2" style="opacity:0.35;" />
+                <text x="32" y="24" fill="#38bdf8" font-size="8.5" font-weight="bold">Roll/Pitch (${cfg.acroRates.rollMaxDegPerSec}°/s)</text>
+                <text x="148" y="24" fill="#fbbf24" font-size="8.5" font-weight="bold">Yaw (${cfg.acroRates.yawMaxDegPerSec}°/s)</text>
+              </svg>
               <div class="setting-row">
                 <div style="display:flex;justify-content:space-between;">
                   <span>Stick Deadzone</span>
@@ -804,10 +859,56 @@ export class CalibrationModal {
       });
     });
 
+    // Rate presets
+    this.root.querySelectorAll<HTMLButtonElement>('[data-rate-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.ratePreset;
+        const cfg = this.controller.getConfig();
+        const map: Record<string, { rp: number; yaw: number; expo: number; stabExpo: number }> = {
+          cine: { rp: 400, yaw: 320, expo: 0.55, stabExpo: 0.45 },
+          avata2: { rp: 600, yaw: 450, expo: 0.35, stabExpo: 0.25 },
+          freestyle: { rp: 780, yaw: 560, expo: 0.32, stabExpo: 0.2 },
+          racer: { rp: 950, yaw: 680, expo: 0.2, stabExpo: 0.15 },
+        };
+        const p = map[preset ?? 'avata2'] ?? map.avata2;
+        this.controller.setConfig({
+          ...cfg,
+          stabilizedExpo: p.stabExpo,
+          acroRates: {
+            rollMaxDegPerSec: p.rp,
+            pitchMaxDegPerSec: p.rp,
+            yawMaxDegPerSec: p.yaw,
+            expo: p.expo,
+          },
+        });
+        this.statusBanner = `Applied rate preset: ${btn.textContent} (${p.rp}°/s Roll/Pitch · ${p.yaw}°/s Yaw)`;
+        this.render();
+      });
+    });
+
     // Tuning sliders
+    const refreshCurves = () => {
+      const c = this.controller.getConfig();
+      const rpLine = this.root.querySelector('#rate-curve-rp');
+      const yawLine = this.root.querySelector('#rate-curve-yaw');
+      if (rpLine) {
+        rpLine.setAttribute(
+          'points',
+          this.buildRatePolyline(c.deadzone, c.acroRates.expo, c.acroRates.rollMaxDegPerSec)
+        );
+      }
+      if (yawLine) {
+        yawLine.setAttribute(
+          'points',
+          this.buildRatePolyline(c.deadzone, c.acroRates.expo, c.acroRates.yawMaxDegPerSec)
+        );
+      }
+    };
+
     const bindSlider = (id: string, onChange: (val: number) => void) => {
       this.root.querySelector<HTMLInputElement>(id)?.addEventListener('input', (e) => {
         onChange(parseFloat((e.target as HTMLInputElement).value));
+        refreshCurves();
       });
     };
 
@@ -864,6 +965,19 @@ export class CalibrationModal {
       this.controller.disconnectWebHID();
       this.render();
     });
+  }
+
+  private buildRatePolyline(deadzone: number, expo: number, maxDegPerSec: number): string {
+    const pts: string[] = [];
+    const steps = 28;
+    for (let i = 0; i <= steps; i++) {
+      const stick = i / steps;
+      const rate = applyDeadzoneAndExpo(stick, deadzone, expo) * maxDegPerSec;
+      const x = 26 + stick * 204;
+      const y = 108 - Math.min(1, rate / 1000) * 96;
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return pts.join(' ');
   }
 
   private solveModeSwitchFromSnapshots(): void {

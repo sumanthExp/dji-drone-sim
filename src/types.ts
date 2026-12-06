@@ -3,7 +3,14 @@ import * as THREE from 'three';
 export type FlightMode = 'cine' | 'normal' | 'sport' | 'acro';
 export type CameraMode = 'fpv' | 'chase' | 'los';
 export type StickMode = 'mode1' | 'mode2' | 'mode3';
-export type ScenarioId = 'park' | 'racing' | 'technical' | 'cinematic';
+export type ScenarioId =
+  | 'park'
+  | 'racing'
+  | 'technical'
+  | 'cinematic'
+  | 'bando'
+  | 'mountain'
+  | 'night_city';
 export type ControllerPresetId =
   | 'dji_fpv_rc3'
   | 'dji_fpv_rc3_std'
@@ -110,6 +117,7 @@ export interface EnvironmentSettings {
   showRuleOfThirds: boolean;
   showStickOverlay: boolean;
   showFlightTrail: boolean;
+  showMiniMap: boolean;
   soundEnabled: boolean;
   soundVolume: number; // 0..1
 }
