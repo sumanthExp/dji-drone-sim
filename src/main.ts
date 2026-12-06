@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import './styles.css';
 import { SoundEngine } from './audio/SoundEngine';
 import { CinematicCoach, CinematicLessonId } from './course/CinematicCoach';
@@ -110,10 +111,20 @@ class DroneSimulatorApp {
     this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
+    // Procedural PBR environment map for crisp metallic, glass & carbon reflections!
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.68;
+    pmrem.dispose();
+
     this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.08, 950);
 
     this.sceneBuilder = new SceneBuilder(this.scene, this.env.timeOfDay, this.env.weather);
-    this.droneModel = new DroneModel(this.scene, this.sceneBuilder.getTextures().carbonMap);
+    this.droneModel = new DroneModel(
+      this.scene,
+      this.sceneBuilder.getTextures().carbonMap,
+      this.env.droneProfile
+    );
     this.particles = new ParticleEffects(this.scene);
     this.people = new PeopleSystem(this.scene);
     this.rain = new RainSystem(this.scene);
@@ -211,6 +222,7 @@ class DroneSimulatorApp {
         }
         if (profileChanged) {
           this.physics.setProfile(this.env.droneProfile);
+          this.droneModel.setProfile(this.env.droneProfile);
           const spec = DRONE_PROFILES[this.env.droneProfile];
           this.hud.showToast(spec.name, spec.summary);
         }
@@ -276,6 +288,18 @@ class DroneSimulatorApp {
       this.cameraMode = cam;
     }
 
+    const profileParam = q.get('profile');
+    if (
+      profileParam === 'avata2' ||
+      profileParam === 'neo' ||
+      profileParam === 'mini4pro' ||
+      profileParam === 'fpv5'
+    ) {
+      this.env.droneProfile = profileParam;
+      this.physics.setProfile(profileParam);
+      this.droneModel.setProfile(profileParam);
+    }
+
     const alt = parseFloat(q.get('alt') ?? '');
     if (!Number.isNaN(alt) && alt > 0.5) {
       const z = parseFloat(q.get('z') ?? '0') || 0;
@@ -287,7 +311,7 @@ class DroneSimulatorApp {
         -6
       );
       this.smoothYaw = THREE.MathUtils.degToRad(yawDeg);
-      this.chaseCamPos.set(x, alt + 1.4, z + 3.6);
+      this.chaseCamPos.set(x, alt + 0.85, z + 2.15);
       this.chaseLookTarget.set(x, alt, z - 2);
     }
   }
@@ -451,10 +475,10 @@ class DroneSimulatorApp {
         this.smoothYaw += diff * (1 - Math.exp(-dt * 7.5));
       }
 
-      const backDist = s.flightMode === 'acro' ? 2.6 : 3.2;
+      const backDist = s.flightMode === 'acro' ? 1.85 : 2.15;
       const desiredCamPos = new THREE.Vector3(
         s.position.x + Math.sin(this.smoothYaw) * backDist,
-        Math.max(0.45, s.position.y + 1.25),
+        Math.max(0.4, s.position.y + 0.85),
         s.position.z + Math.cos(this.smoothYaw) * backDist
       );
       this.chaseCamPos.lerp(desiredCamPos, 1 - Math.exp(-dt * 9.5));
