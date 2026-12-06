@@ -1,21 +1,31 @@
 import * as THREE from 'three';
 import { ScenarioId } from '../types';
 
+type PersonMood = 'normal' | 'waving' | 'ducking';
+
 interface PersonAgent {
   group: THREE.Group;
+  torso: THREE.Mesh;
+  head: THREE.Mesh;
+  cap: THREE.Mesh;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
+  reactionRing: THREE.Mesh;
   waypoints: THREE.Vector3[];
   currentTargetIdx: number;
   speed: number;
   phase: number;
   role: 'walker' | 'jogger' | 'spectator';
+  mood: PersonMood;
+  wavePhase: number;
 }
 
 export interface PeopleProximityResult {
   tooClose: boolean;
+  hitPerson: boolean;
+  wavingCount: number;
   nearestDistanceM: number;
 }
 
@@ -38,7 +48,6 @@ export class PeopleSystem {
     this.people = [];
 
     if (scenario === 'park') {
-      // Strollers, joggers, and spectators safely around the park perimeter & paths
       this.addPerson(
         [new THREE.Vector3(-14, 0, 8), new THREE.Vector3(-14, 0, -35), new THREE.Vector3(-8, 0, -35), new THREE.Vector3(-8, 0, 8)],
         1.4,
@@ -59,12 +68,10 @@ export class PeopleSystem {
         2.7,
         'jogger'
       );
-      // Pilot & spectators standing behind launch apron
       this.addPerson([new THREE.Vector3(-4.5, 0, 8.2)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(4.2, 0, 8.5)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(10.5, 0, 6.0)], 0, 'spectator');
     } else if (scenario === 'cinematic') {
-      // Great subjects to track & frame cinematically near the Lighthouse & Bridge Plaza!
       this.addPerson(
         [new THREE.Vector3(-18, 0, -28), new THREE.Vector3(18, 0, -28), new THREE.Vector3(18, 0, -64), new THREE.Vector3(-18, 0, -64)],
         1.5,
@@ -85,12 +92,10 @@ export class PeopleSystem {
         2.8,
         'jogger'
       );
-      // Couple of sightseers near the Lighthouse base
       this.addPerson([new THREE.Vector3(-7.2, 0, -44)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(7.5, 0, -46)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(-4.8, 0, 8.2)], 0, 'spectator');
     } else {
-      // Racing & Technical courses: spectators along pit area & distant paths
       this.addPerson([new THREE.Vector3(-6.5, 0, 7.5)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(-4.8, 0, 8.2)], 0, 'spectator');
       this.addPerson([new THREE.Vector3(6.8, 0, 7.8)], 0, 'spectator');
@@ -130,7 +135,6 @@ export class PeopleSystem {
     });
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9 });
 
-    // Legs (pivoted around hip height y=0.82)
     const legGeo = new THREE.BoxGeometry(0.14, 0.78, 0.16);
     legGeo.translate(0, -0.39, 0);
     const leftLeg = new THREE.Mesh(legGeo, pantsMat);
@@ -140,12 +144,10 @@ export class PeopleSystem {
     rightLeg.position.set(0.11, 0.82, 0);
     rightLeg.castShadow = true;
 
-    // Torso
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.22), jacketMat);
     torso.position.set(0, 1.1, 0);
     torso.castShadow = true;
 
-    // Arms (pivoted around shoulder y=1.34)
     const armGeo = new THREE.BoxGeometry(0.12, 0.54, 0.12);
     armGeo.translate(0, -0.25, 0);
     const leftArm = new THREE.Mesh(armGeo, jacketMat);
@@ -155,86 +157,183 @@ export class PeopleSystem {
     rightArm.position.set(0.28, 1.34, 0);
     rightArm.castShadow = true;
 
-    // Head + Hair/Cap
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 12, 12), skinMat);
     head.position.set(0, 1.54, 0);
     head.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.152, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), hairMat);
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.152, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      hairMat
+    );
     cap.position.set(0, 1.56, 0);
 
-    personGroup.add(leftLeg, rightLeg, torso, leftArm, rightArm, head, cap);
+    // Ground reaction halo (green when waving at safe filming distance, red when ducking!)
+    const ringGeo = new THREE.RingGeometry(0.75, 0.95, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const reactionRing = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    reactionRing.position.y = 0.05;
+
+    personGroup.add(leftLeg, rightLeg, torso, leftArm, rightArm, head, cap, reactionRing);
     this.group.add(personGroup);
 
     this.people.push({
       group: personGroup,
+      torso,
+      head,
+      cap,
       leftLeg,
       rightLeg,
       leftArm,
       rightArm,
+      reactionRing,
       waypoints,
       currentTargetIdx: waypoints.length > 1 ? 1 : 0,
       speed,
       phase: Math.random() * Math.PI * 2,
       role,
+      mood: 'normal',
+      wavePhase: Math.random() * Math.PI * 2,
     });
   }
 
-  public update(dt: number, dronePos: THREE.Vector3): PeopleProximityResult {
+  public update(dt: number, dronePos: THREE.Vector3, droneGrounded: boolean): PeopleProximityResult {
     let nearestDist = Infinity;
     let tooClose = false;
+    let hitPerson = false;
+    let wavingCount = 0;
 
     for (const p of this.people) {
-      if (p.role !== 'spectator' && p.waypoints.length > 1 && dt > 0) {
-        const target = p.waypoints[p.currentTargetIdx];
-        const dx = target.x - p.group.position.x;
-        const dz = target.z - p.group.position.z;
-        const dist = Math.hypot(dx, dz);
+      const dxDrone = dronePos.x - p.group.position.x;
+      const dzDrone = dronePos.z - p.group.position.z;
+      const hDist = Math.hypot(dxDrone, dzDrone);
+      if (hDist < nearestDist) nearestDist = hDist;
 
-        if (dist < 0.45) {
-          p.currentTargetIdx = (p.currentTargetIdx + 1) % p.waypoints.length;
-        } else {
-          const step = Math.min(dist, p.speed * dt);
-          p.group.position.x += (dx / dist) * step;
-          p.group.position.z += (dz / dist) * step;
+      // Determine person's live reaction to your drone!
+      const isDirectContact = !droneGrounded && hDist < 0.65 && dronePos.y < 1.85;
+      const isTooClose = !droneGrounded && hDist < 3.8 && dronePos.y < 5.2;
+      const isSafeWaveZone = !droneGrounded && hDist >= 3.8 && hDist <= 12.5 && dronePos.y >= 1.5 && dronePos.y <= 11.0;
 
-          const desiredYaw = Math.atan2(dx, dz);
-          const diff = Math.atan2(
-            Math.sin(desiredYaw - p.group.rotation.y),
-            Math.cos(desiredYaw - p.group.rotation.y)
-          );
-          p.group.rotation.y += diff * Math.min(1, dt * 7);
-        }
-
-        // Animate stride (faster & deeper swing for joggers!)
-        const strideFreq = p.role === 'jogger' ? 10.5 : 5.6;
-        const swingAmp = p.role === 'jogger' ? 0.68 : 0.42;
-        p.phase += strideFreq * dt;
-        const swing = Math.sin(p.phase) * swingAmp;
-        p.leftLeg.rotation.x = swing;
-        p.rightLeg.rotation.x = -swing;
-        p.leftArm.rotation.x = -swing * 0.9;
-        p.rightArm.rotation.x = swing * 0.9;
-        p.group.position.y = Math.abs(Math.cos(p.phase)) * (p.role === 'jogger' ? 0.08 : 0.025);
-      } else if (p.role === 'spectator' && dt > 0) {
-        // Spectators slowly turn to watch your drone fly!
-        const dx = dronePos.x - p.group.position.x;
-        const dz = dronePos.z - p.group.position.z;
-        const desiredYaw = Math.atan2(dx, dz);
-        const diff = Math.atan2(
-          Math.sin(desiredYaw - p.group.rotation.y),
-          Math.cos(desiredYaw - p.group.rotation.y)
-        );
-        p.group.rotation.y += diff * Math.min(1, dt * 3.5);
+      if (isDirectContact) {
+        hitPerson = true;
       }
 
-      // Check real-world safety clearance over people
-      const hDist = Math.hypot(dronePos.x - p.group.position.x, dronePos.z - p.group.position.z);
-      if (hDist < nearestDist) nearestDist = hDist;
-      if (hDist < 3.6 && dronePos.y > 0.5 && dronePos.y < 5.2) {
+      if (isTooClose) {
         tooClose = true;
+        p.mood = 'ducking';
+      } else if (isSafeWaveZone) {
+        p.mood = 'waving';
+        wavingCount += 1;
+      } else {
+        p.mood = 'normal';
+      }
+
+      const ringMat = p.reactionRing.material as THREE.MeshBasicMaterial;
+
+      if (dt > 0) {
+        if (p.mood === 'ducking') {
+          // Duck down, raise both arms defensively over head, and quickly step away from drone!
+          const awayLen = hDist || 0.01;
+          p.group.position.x -= (dxDrone / awayLen) * 2.4 * dt;
+          p.group.position.z -= (dzDrone / awayLen) * 2.4 * dt;
+          p.group.position.y = THREE.MathUtils.lerp(p.group.position.y, -0.28, Math.min(1, dt * 10));
+
+          // Face away or shield head
+          const faceDroneYaw = Math.atan2(dxDrone, dzDrone);
+          p.group.rotation.y += Math.atan2(Math.sin(faceDroneYaw - p.group.rotation.y), Math.cos(faceDroneYaw - p.group.rotation.y)) * Math.min(1, dt * 8);
+
+          // Both arms raised over head shielding from prop wash!
+          p.leftArm.rotation.x = THREE.MathUtils.lerp(p.leftArm.rotation.x, -2.55, Math.min(1, dt * 12));
+          p.rightArm.rotation.x = THREE.MathUtils.lerp(p.rightArm.rotation.x, -2.55, Math.min(1, dt * 12));
+          p.leftArm.rotation.z = THREE.MathUtils.lerp(p.leftArm.rotation.z, -0.45, Math.min(1, dt * 12));
+          p.rightArm.rotation.z = THREE.MathUtils.lerp(p.rightArm.rotation.z, 0.45, Math.min(1, dt * 12));
+          p.leftLeg.rotation.x = THREE.MathUtils.lerp(p.leftLeg.rotation.x, 0.35, Math.min(1, dt * 10));
+          p.rightLeg.rotation.x = THREE.MathUtils.lerp(p.rightLeg.rotation.x, -0.35, Math.min(1, dt * 10));
+
+          ringMat.color.setHex(0xef4444);
+          ringMat.opacity = 0.7;
+          p.reactionRing.scale.setScalar(1.35);
+        } else if (p.mood === 'waving') {
+          // Turn toward your drone & wave right arm enthusiastically overhead!
+          p.group.position.y = THREE.MathUtils.lerp(p.group.position.y, 0, Math.min(1, dt * 8));
+          const faceDroneYaw = Math.atan2(dxDrone, dzDrone);
+          const diff = Math.atan2(
+            Math.sin(faceDroneYaw - p.group.rotation.y),
+            Math.cos(faceDroneYaw - p.group.rotation.y)
+          );
+          p.group.rotation.y += diff * Math.min(1, dt * 6);
+
+          p.wavePhase += dt * 9.5;
+          p.rightArm.rotation.x = THREE.MathUtils.lerp(p.rightArm.rotation.x, -2.75, Math.min(1, dt * 10));
+          p.rightArm.rotation.z = 0.25 + Math.sin(p.wavePhase) * 0.42;
+          p.leftArm.rotation.x = THREE.MathUtils.lerp(p.leftArm.rotation.x, 0, Math.min(1, dt * 8));
+          p.leftArm.rotation.z = THREE.MathUtils.lerp(p.leftArm.rotation.z, 0, Math.min(1, dt * 8));
+          p.leftLeg.rotation.x = THREE.MathUtils.lerp(p.leftLeg.rotation.x, 0, Math.min(1, dt * 8));
+          p.rightLeg.rotation.x = THREE.MathUtils.lerp(p.rightLeg.rotation.x, 0, Math.min(1, dt * 8));
+
+          ringMat.color.setHex(0x22c55e);
+          ringMat.opacity = 0.45;
+          p.reactionRing.scale.setScalar(1.0);
+        } else {
+          // Normal walking, jogging, or spectating
+          ringMat.opacity = THREE.MathUtils.lerp(ringMat.opacity, 0, Math.min(1, dt * 6));
+          p.leftArm.rotation.z = THREE.MathUtils.lerp(p.leftArm.rotation.z, 0, Math.min(1, dt * 8));
+          p.rightArm.rotation.z = THREE.MathUtils.lerp(p.rightArm.rotation.z, 0, Math.min(1, dt * 8));
+
+          if (p.role !== 'spectator' && p.waypoints.length > 1) {
+            const target = p.waypoints[p.currentTargetIdx];
+            const dx = target.x - p.group.position.x;
+            const dz = target.z - p.group.position.z;
+            const dist = Math.hypot(dx, dz);
+
+            if (dist < 0.45) {
+              p.currentTargetIdx = (p.currentTargetIdx + 1) % p.waypoints.length;
+            } else {
+              const step = Math.min(dist, p.speed * dt);
+              p.group.position.x += (dx / dist) * step;
+              p.group.position.z += (dz / dist) * step;
+
+              const desiredYaw = Math.atan2(dx, dz);
+              const diff = Math.atan2(
+                Math.sin(desiredYaw - p.group.rotation.y),
+                Math.cos(desiredYaw - p.group.rotation.y)
+              );
+              p.group.rotation.y += diff * Math.min(1, dt * 7);
+            }
+
+            const strideFreq = p.role === 'jogger' ? 10.5 : 5.6;
+            const swingAmp = p.role === 'jogger' ? 0.68 : 0.42;
+            p.phase += strideFreq * dt;
+            const swing = Math.sin(p.phase) * swingAmp;
+            p.leftLeg.rotation.x = swing;
+            p.rightLeg.rotation.x = -swing;
+            p.leftArm.rotation.x = -swing * 0.9;
+            p.rightArm.rotation.x = swing * 0.9;
+            p.group.position.y = Math.abs(Math.cos(p.phase)) * (p.role === 'jogger' ? 0.08 : 0.025);
+          } else {
+            p.group.position.y = THREE.MathUtils.lerp(p.group.position.y, 0, Math.min(1, dt * 8));
+            p.leftArm.rotation.x = THREE.MathUtils.lerp(p.leftArm.rotation.x, 0, Math.min(1, dt * 6));
+            p.rightArm.rotation.x = THREE.MathUtils.lerp(p.rightArm.rotation.x, 0, Math.min(1, dt * 6));
+            p.leftLeg.rotation.x = THREE.MathUtils.lerp(p.leftLeg.rotation.x, 0, Math.min(1, dt * 6));
+            p.rightLeg.rotation.x = THREE.MathUtils.lerp(p.rightLeg.rotation.x, 0, Math.min(1, dt * 6));
+            const desiredYaw = Math.atan2(dxDrone, dzDrone);
+            const diff = Math.atan2(
+              Math.sin(desiredYaw - p.group.rotation.y),
+              Math.cos(desiredYaw - p.group.rotation.y)
+            );
+            p.group.rotation.y += diff * Math.min(1, dt * 3.5);
+          }
+        }
       }
     }
 
-    return { tooClose, nearestDistanceM: nearestDist };
+    return { tooClose, hitPerson, wavingCount, nearestDistanceM: nearestDist };
   }
 }

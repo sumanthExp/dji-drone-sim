@@ -134,6 +134,17 @@ export class DronePhysics {
     return true;
   }
 
+  public forceCrash(reason: string): void {
+    if (this.state.crashed) return;
+    this.state.crashed = true;
+    this.state.crashReason = reason;
+    this.state.rthActive = false;
+    this.state.rthPhase = 'idle';
+    this.state.motorRpms = [0, 0, 0, 0];
+    this.state.velocity.multiplyScalar(0.35);
+    this.state.angularVelocity.set(4, 3, -5);
+  }
+
   public teleportToPose(position: THREE.Vector3, yawRad: number, gimbalPitchDeg: number): void {
     const s = this.state;
     s.position.copy(position);

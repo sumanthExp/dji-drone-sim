@@ -122,6 +122,7 @@ export class HudController {
   private elOsdWeatherBtn!: HTMLButtonElement;
   private elOsdEv!: HTMLElement;
   private elPeopleWarn!: HTMLElement;
+  private elPeopleWave!: HTMLElement;
   private elPropwashPill!: HTMLElement;
 
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -264,7 +265,8 @@ export class HudController {
             <button class="hud-btn" id="hud-osd-weather" style="padding:2px 8px;font-size:11px;border:1px solid rgba(148,163,184,0.3);color:#e2e8f0;" title="Click to cycle Weather">Partly Cloudy</button>
             <span id="hud-osd-ev" style="font-weight:700;color:#4ade80;">EV +0.4</span>
             <span class="propwash-pill" id="hud-propwash" style="display:none;">PROPWASH</span>
-            <span id="hud-people-warn" style="display:none;color:#f87171;font-weight:800;">⚠ PEOPLE BELOW</span>
+            <span id="hud-people-warn" style="display:none;color:#f87171;font-weight:800;">⚠ TOO CLOSE — PEOPLE DUCKING!</span>
+            <span id="hud-people-wave" style="display:none;color:#4ade80;font-weight:700;">👋 SUBJECT WAVING</span>
           </div>
 
           <!-- Top-Right Course Card -->
@@ -473,6 +475,7 @@ export class HudController {
     this.elOsdWeatherBtn = this.root.querySelector<HTMLButtonElement>('#hud-osd-weather')!;
     this.elOsdEv = this.root.querySelector<HTMLElement>('#hud-osd-ev')!;
     this.elPeopleWarn = this.root.querySelector<HTMLElement>('#hud-people-warn')!;
+    this.elPeopleWave = this.root.querySelector<HTMLElement>('#hud-people-wave')!;
     this.elPropwashPill = this.root.querySelector<HTMLElement>('#hud-propwash')!;
 
     // Event bindings
@@ -792,6 +795,7 @@ export class HudController {
     armHoldProgress: number;
     exposure: ExposureReadout;
     peopleTooClose: boolean;
+    peopleWaving: boolean;
   }): void {
     const {
       state,
@@ -809,6 +813,7 @@ export class HudController {
       armHoldProgress,
       exposure,
       peopleTooClose,
+      peopleWaving,
     } = params;
     this.env = env;
 
@@ -868,6 +873,7 @@ export class HudController {
 
     this.elPropwashPill.style.display = propwashIntensity > 0.25 ? 'inline' : 'none';
     this.elPeopleWarn.style.display = peopleTooClose ? 'inline' : 'none';
+    this.elPeopleWave.style.display = !peopleTooClose && peopleWaving ? 'inline' : 'none';
 
     if (env.showArtificialHorizon && inFpvView) {
       this.tmpEuler.setFromQuaternion(state.quaternion, 'YXZ');

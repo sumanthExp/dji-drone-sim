@@ -84,6 +84,8 @@ class DroneSimulatorApp {
 
   private lastTime = performance.now();
   private elapsedSec = 0;
+  private wasPeopleTooClose = false;
+  private wasPeopleWaving = false;
 
   private readonly tmpVec = new THREE.Vector3();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -221,6 +223,7 @@ class DroneSimulatorApp {
     });
 
     this.loadScenario('park');
+    this.applyUrlParams();
 
     // Unlock Web Audio on first user gesture
     const unlockAudio = () => this.sound.unlock();
@@ -229,6 +232,64 @@ class DroneSimulatorApp {
     window.addEventListener('resize', () => this.onResize());
 
     this.animate();
+  }
+
+  private applyUrlParams(): void {
+    const q = new URLSearchParams(window.location.search);
+    const weather = q.get('weather');
+    if (
+      weather === 'bright_sun' ||
+      weather === 'partly_cloudy' ||
+      weather === 'overcast' ||
+      weather === 'rain' ||
+      weather === 'snow'
+    ) {
+      this.env.weather = weather;
+      const defaultTemps = { snow: -5, rain: 8, overcast: 14, partly_cloudy: 21, bright_sun: 36 };
+      this.env.ambientTempC = defaultTemps[weather];
+      this.sceneBuilder.setTimeOfDay(this.env.timeOfDay, weather);
+    }
+
+    const nd = q.get('nd');
+    if (nd === 'none' || nd === 'nd8' || nd === 'nd16' || nd === 'nd32' || nd === 'nd64') {
+      this.env.ndFilter = nd;
+    }
+
+    const scenario = q.get('scenario');
+    if (scenario === 'park' || scenario === 'racing' || scenario === 'technical' || scenario === 'cinematic') {
+      this.loadScenario(scenario);
+    }
+
+    const cine = q.get('cine');
+    if (
+      cine === 'dronie' ||
+      cine === 'parallax_slide' ||
+      cine === 'tilt_reveal' ||
+      cine === 'orbit' ||
+      cine === 'arch_crane'
+    ) {
+      this.startCinematicLesson(cine);
+    }
+
+    const cam = q.get('cam');
+    if (cam === 'fpv' || cam === 'chase' || cam === 'los') {
+      this.cameraMode = cam;
+    }
+
+    const alt = parseFloat(q.get('alt') ?? '');
+    if (!Number.isNaN(alt) && alt > 0.5) {
+      const z = parseFloat(q.get('z') ?? '0') || 0;
+      const x = parseFloat(q.get('x') ?? '0') || 0;
+      const yawDeg = parseFloat(q.get('yaw') ?? '0') || 0;
+      this.physics.teleportToPose(
+        new THREE.Vector3(x, alt, z),
+        THREE.MathUtils.degToRad(yawDeg),
+        -6
+      );
+      this.smoothYaw = THREE.MathUtils.degToRad(yawDeg);
+      this.chaseCamPos.set(x, alt + 1.4, z + 3.6);
+      this.chaseLookTarget.set(x, alt, z - 2);
+    }
   }
 
   private onResize(): void {
@@ -607,7 +668,25 @@ class DroneSimulatorApp {
       this.physics.state.windVector
     );
     this.particles.update(simRunning ? dt : 0, this.physics.state);
-    const peopleStatus = this.people.update(simRunning ? dt : 0, this.physics.state.position);
+    const peopleStatus = this.people.update(
+      simRunning ? dt : 0,
+      this.physics.state.position,
+      this.physics.state.grounded
+    );
+
+    if (simRunning && !this.physics.state.crashed) {
+      if (peopleStatus.hitPerson) {
+        this.physics.forceCrash('Safety violation: Contact with pedestrian!');
+        this.sound.playCrash();
+        this.particles.emitCrashBurst(this.physics.state.position);
+      } else if (peopleStatus.tooClose && !this.wasPeopleTooClose) {
+        this.hud.showToast('⚠ SAFETY ALERT', 'Too close! Pedestrians are ducking & moving away');
+      } else if (peopleStatus.wavingCount > 0 && !peopleStatus.tooClose && !this.wasPeopleWaving) {
+        this.hud.showToast('👋 SUBJECT WAVING!', 'Great safe filming distance (4–12m)');
+      }
+      this.wasPeopleTooClose = peopleStatus.tooClose;
+      this.wasPeopleWaving = peopleStatus.wavingCount > 0;
+    }
 
     this.updateCamera(dt);
 
@@ -661,6 +740,7 @@ class DroneSimulatorApp {
       armHoldProgress: this.physics.armHoldProgress,
       exposure,
       peopleTooClose: peopleStatus.tooClose,
+      peopleWaving: peopleStatus.wavingCount > 0,
     });
 
     this.renderer.render(this.scene, this.camera);
