@@ -1,5 +1,6 @@
 import {
   applyDeadzoneAndExpo,
+  applyThrottleExpo,
   ControllerManager,
   formatTriggerLabel,
   GamepadSnapshot,
@@ -564,9 +565,11 @@ export class CalibrationModal {
                 </g>
                 <polyline id="rate-curve-yaw" fill="none" stroke="#fbbf24" stroke-width="2" points="${this.buildRatePolyline(cfg.deadzone, cfg.acroRates.expo, cfg.acroRates.yawMaxDegPerSec)}" />
                 <polyline id="rate-curve-rp" fill="none" stroke="#38bdf8" stroke-width="2.4" points="${this.buildRatePolyline(cfg.deadzone, cfg.acroRates.expo, cfg.acroRates.rollMaxDegPerSec)}" />
+                <polyline id="rate-curve-thr" fill="none" stroke="#4ade80" stroke-width="1.8" stroke-dasharray="4 2" points="${this.buildThrottlePolyline(cfg.throttleMid, cfg.throttleExpo)}" />
                 <circle id="rate-live-dot" cx="26" cy="108" r="4" fill="#ffffff" stroke="#38bdf8" stroke-width="2" style="opacity:0.35;" />
-                <text x="32" y="24" fill="#38bdf8" font-size="8.5" font-weight="bold">Roll/Pitch (${cfg.acroRates.rollMaxDegPerSec}°/s)</text>
-                <text x="148" y="24" fill="#fbbf24" font-size="8.5" font-weight="bold">Yaw (${cfg.acroRates.yawMaxDegPerSec}°/s)</text>
+                <text x="32" y="24" fill="#38bdf8" font-size="8" font-weight="bold">R/P (${cfg.acroRates.rollMaxDegPerSec}°/s)</text>
+                <text x="108" y="24" fill="#fbbf24" font-size="8" font-weight="bold">Yaw (${cfg.acroRates.yawMaxDegPerSec}°/s)</text>
+                <text x="178" y="24" fill="#4ade80" font-size="8" font-weight="bold">Thr (${Math.round(cfg.throttleMid * 100)}%)</text>
               </svg>
               <div class="setting-row">
                 <div style="display:flex;justify-content:space-between;">
@@ -595,6 +598,20 @@ export class CalibrationModal {
                   <span id="val-acro-rp">${cfg.acroRates.rollMaxDegPerSec}°/s</span>
                 </div>
                 <input type="range" id="cal-acro-rp" min="250" max="1000" step="10" value="${cfg.acroRates.rollMaxDegPerSec}" />
+              </div>
+              <div class="setting-row">
+                <div style="display:flex;justify-content:space-between;">
+                  <span>Acro Throttle Mid (Hover Point)</span>
+                  <span id="val-thr-mid">${Math.round(cfg.throttleMid * 100)}%</span>
+                </div>
+                <input type="range" id="cal-thr-mid" min="0.25" max="0.60" step="0.01" value="${cfg.throttleMid}" />
+              </div>
+              <div class="setting-row">
+                <div style="display:flex;justify-content:space-between;">
+                  <span>Acro Throttle Expo (Hover Softening)</span>
+                  <span id="val-thr-expo">${Math.round(cfg.throttleExpo * 100)}%</span>
+                </div>
+                <input type="range" id="cal-thr-expo" min="0" max="0.7" step="0.05" value="${cfg.throttleExpo}" />
               </div>
               <div class="setting-row" style="margin-bottom:0;">
                 <div style="display:flex;justify-content:space-between;">
@@ -903,6 +920,10 @@ export class CalibrationModal {
           this.buildRatePolyline(c.deadzone, c.acroRates.expo, c.acroRates.yawMaxDegPerSec)
         );
       }
+      const thrLine = this.root.querySelector('#rate-curve-thr');
+      if (thrLine) {
+        thrLine.setAttribute('points', this.buildThrottlePolyline(c.throttleMid, c.throttleExpo));
+      }
     };
 
     const bindSlider = (id: string, onChange: (val: number) => void) => {
@@ -946,6 +967,20 @@ export class CalibrationModal {
       if (el) el.textContent = `${Math.round(v)}°/s`;
     });
 
+    bindSlider('#cal-thr-mid', (v) => {
+      const cfg = this.controller.getConfig();
+      this.controller.setConfig({ ...cfg, throttleMid: v });
+      const el = this.root.querySelector('#val-thr-mid');
+      if (el) el.textContent = `${Math.round(v * 100)}%`;
+    });
+
+    bindSlider('#cal-thr-expo', (v) => {
+      const cfg = this.controller.getConfig();
+      this.controller.setConfig({ ...cfg, throttleExpo: v });
+      const el = this.root.querySelector('#val-thr-expo');
+      if (el) el.textContent = `${Math.round(v * 100)}%`;
+    });
+
     bindSlider('#cal-acro-yaw', (v) => {
       const cfg = this.controller.getConfig();
       this.controller.setConfig({
@@ -975,6 +1010,19 @@ export class CalibrationModal {
       const rate = applyDeadzoneAndExpo(stick, deadzone, expo) * maxDegPerSec;
       const x = 26 + stick * 204;
       const y = 108 - Math.min(1, rate / 1000) * 96;
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }
+
+  private buildThrottlePolyline(mid: number, expo: number): string {
+    const pts: string[] = [];
+    const steps = 28;
+    for (let i = 0; i <= steps; i++) {
+      const stick = i / steps;
+      const out = applyThrottleExpo(stick, mid, expo);
+      const x = 26 + stick * 204;
+      const y = 108 - out * 96;
       pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
     }
     return pts.join(' ');

@@ -70,6 +70,8 @@ export interface ControllerConfig {
   throttleSelfCentering: boolean; // true = spring ON (Normal/Cine feel), false = spring OFF (Manual/Acro stick)
   deadzone: number; // 0..0.2
   stabilizedExpo: number; // 0..0.8
+  throttleMid: number; // 0.2..0.65 (hover sweet spot for Acro throttle expo)
+  throttleExpo: number; // 0..0.75 (softens sensitivity around hover throttle)
   acroRates: AcroRates;
   axes: Record<ControlChannel, AxisCalibration>;
   buttons: ButtonBindings;

@@ -6,6 +6,7 @@ import { decodeCustomCourse, encodeCustomCourse } from './course/CustomCourseBui
 import {
   applyDeadzoneAndExpo,
   applyStickModeChange,
+  applyThrottleExpo,
   createPresetConfig,
   normalizeCalibratedAxis,
 } from './input/ControllerManager';
@@ -383,5 +384,15 @@ describe('Weather & ND Filter optical exposure + gimbal dial in Acro', () => {
     const encoded = encodeCustomCourse(items);
     const decoded = decodeCustomCourse(encoded);
     expect(decoded).toEqual(items);
+  });
+
+  it('softens Acro throttle sensitivity around hover mid-point while preserving 0% and 100% endpoints', () => {
+    expect(applyThrottleExpo(0, 0.44, 0.35)).toBeCloseTo(0, 5);
+    expect(applyThrottleExpo(0.44, 0.44, 0.35)).toBeCloseTo(0.44, 5);
+    expect(applyThrottleExpo(1, 0.44, 0.35)).toBeCloseTo(1, 5);
+    // Small nudge (+0.06 above hover) produces a gentler output change than linear when expo > 0
+    const nudged = applyThrottleExpo(0.5, 0.44, 0.4);
+    expect(nudged - 0.44).toBeLessThan(0.05);
+    expect(nudged - 0.44).toBeGreaterThan(0.03);
   });
 });

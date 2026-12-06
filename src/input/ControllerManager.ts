@@ -197,7 +197,9 @@ export function createPresetConfig(
     stickMode,
     throttleSelfCentering,
     deadzone: 0.04,
-    stabilizedExpo: 0.25,
+    stabilizedExpo: 0.28,
+    throttleMid: 0.44,
+    throttleExpo: 0.3,
     acroRates: {
       rollMaxDegPerSec: 720,
       pitchMaxDegPerSec: 720,
@@ -293,6 +295,16 @@ export function applyStickModeChange(
       config.axes.modeSwitch
     ),
   };
+}
+
+export function applyThrottleExpo(t01: number, mid: number, expo: number): number {
+  const t = Math.max(0, Math.min(1, t01));
+  const m = Math.max(0.15, Math.min(0.85, mid));
+  if (expo <= 0.001) return t;
+  const span = t >= m ? 1 - m : m;
+  const x = (t - m) / span; // -1..+1 centered on hover point m
+  const shaped = x * (1 - expo) + x * x * x * expo;
+  return Math.max(0, Math.min(1, m + shaped * span));
 }
 
 export function applyDeadzoneAndExpo(value: number, deadzone: number, expo: number): number {
@@ -852,17 +864,26 @@ export class ControllerManager {
       const pitch = applyDeadzoneAndExpo(rawPitch, cfg.deadzone, expo);
       const roll = applyDeadzoneAndExpo(rawRoll, cfg.deadzone, expo);
 
-      // Throttle handling:
-      // - When throttleSelfCentering is true, apply deadzone around 0 so hover holds cleanly.
-      // - When false (DJI FPV RC spring OFF), full -1..+1 range maps linearly to 0..1 without deadzone at center.
+      // Real-world DJI throttle shaping:
+      // - In stabilized modes (CINE / NORMAL / SPORT): per-mode DJI vertical expo around center (0 = hover)
+      //   so small thumb inputs give silky fine altitude control without twitchy jumps.
+      // - In ACRO / MANUAL mode: full 0..1 range with Betaflight/DJI Throttle Mid & Expo centered on hover
+      //   (no artificial 50% deadzone flat spot!).
       let throttleRaw: number;
       let throttle01: number;
-      if (cfg.throttleSelfCentering) {
-        throttleRaw = applyDeadzoneAndExpo(rawThrottle, cfg.deadzone, 0.15);
+      if (currentFlightMode === 'acro') {
+        throttleRaw = rawThrottle;
+        const linear01 = Math.max(0, Math.min(1, (rawThrottle + 1) * 0.5));
+        throttle01 = applyThrottleExpo(linear01, cfg.throttleMid, cfg.throttleExpo);
+      } else if (cfg.throttleSelfCentering) {
+        const modeThrExpo =
+          currentFlightMode === 'cine' ? 0.45 : currentFlightMode === 'normal' ? 0.3 : 0.2;
+        throttleRaw = applyDeadzoneAndExpo(rawThrottle, cfg.deadzone, modeThrExpo);
         throttle01 = Math.max(0, Math.min(1, (throttleRaw + 1) * 0.5));
       } else {
-        throttleRaw = rawThrottle;
-        throttle01 = Math.max(0, Math.min(1, (rawThrottle + 1) * 0.5));
+        // Spring-OFF stick in stabilized mode: slight wider center deadzone around 0 so hover locks cleanly
+        throttleRaw = applyDeadzoneAndExpo(rawThrottle, Math.max(cfg.deadzone, 0.06), 0.25);
+        throttle01 = Math.max(0, Math.min(1, (throttleRaw + 1) * 0.5));
       }
 
       // 3-position flight mode switch (Normal / Sport / Acro)

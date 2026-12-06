@@ -571,9 +571,14 @@ export class DronePhysics {
       s.angularVelocity.z = THREE.MathUtils.lerp(s.angularVelocity.z, targetWz, alpha);
     }
 
-    // Realistic DJI profile thrust curve scaled by profile's official TWR
+    // Realistic DJI profile thrust curve scaled by official TWR + real battery voltage sag!
+    const voltageScale = THREE.MathUtils.clamp(
+      0.84 + 0.16 * (s.batteryVoltage / this.profile.batteryFullVolts),
+      0.78,
+      1.02
+    );
     const thrustFactor = 0.06 + this.profile.acroMaxTwr * (0.38 * t + 0.62 * t * t);
-    const thrustAccel = GRAVITY * thrustFactor * powerScale;
+    const thrustAccel = GRAVITY * thrustFactor * powerScale * voltageScale;
 
     // Body up vector in world space
     this.tmpUp.set(0, 1, 0).applyQuaternion(s.quaternion);
@@ -728,13 +733,24 @@ export class DronePhysics {
     const netAx = ax + windAccelX * 0.18;
     const netAz = az + windAccelZ * 0.18;
 
-    // Vertical velocity controller (altitude hold)
-    const vGain = 5.2;
-    let ay = (desiredVy - s.velocity.y) * vGain + s.windVector.y * 0.25;
+    // Real DJI Downward Vision Sensor landing slowdown: smoothly cushions descent below 1.2m
+    let effectiveDesiredVy = desiredVy;
+    if (effectiveDesiredVy < -0.9 && s.position.y < 1.25 && !s.grounded) {
+      const groundFrac = THREE.MathUtils.clamp((s.position.y - DRONE_HALF_HEIGHT) / 1.15, 0, 1);
+      const maxGentleDescent = THREE.MathUtils.lerp(0.85, spec.maxDescentSpeed, groundFrac);
+      effectiveDesiredVy = Math.max(effectiveDesiredVy, -maxGentleDescent);
+    }
+
+    // Authentic per-mode DJI vertical velocity controller (altitude hold with smooth acceleration!)
+    let ay = (effectiveDesiredVy - s.velocity.y) * spec.verticalResponsiveness + s.windVector.y * 0.25;
     if (powerScale < 0.5) {
       ay = Math.min(ay, -2.5);
     }
-    ay = THREE.MathUtils.clamp(ay, -GRAVITY * 0.9, GRAVITY * 2.2 * powerScale);
+    ay = THREE.MathUtils.clamp(
+      ay,
+      -Math.min(GRAVITY * 0.85, spec.maxVerticalAccel),
+      spec.maxVerticalAccel * powerScale
+    );
 
     s.velocity.x += netAx * dt;
     s.velocity.y += ay * dt;
