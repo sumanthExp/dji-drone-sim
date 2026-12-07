@@ -100,9 +100,10 @@ export class DroneModel {
     this.propDiscs = [];
     this.batteryLedMats = [];
 
-    const isDucted = profile === 'avata2' || profile === 'neo';
+    const isAvata1 = profile === 'avata';
+    const isDucted = isAvata1 || profile === 'avata2' || profile === 'neo';
     const isMini = profile === 'mini4pro';
-    const scale = profile === 'neo' ? 0.78 : profile === 'fpv5' ? 1.15 : 1.0;
+    const scale = profile === 'neo' ? 0.78 : profile === 'fpv5' ? 1.15 : isAvata1 ? 1.03 : 1.0;
     this.airframeRoot.scale.setScalar(scale);
     this.gimbalPivot.scale.setScalar(scale);
 
@@ -114,7 +115,7 @@ export class DroneModel {
       metalness: 0.45,
     });
     const djiGreyShellMat = new THREE.MeshStandardMaterial({
-      color: isMini ? 0xdde3eb : isDucted ? 0x525a66 : 0x2f3640,
+      color: isMini ? 0xdde3eb : isAvata1 ? 0x3b424e : isDucted ? 0x525a66 : 0x2f3640,
       roughness: isMini ? 0.28 : 0.38,
       metalness: 0.22,
     });
@@ -140,9 +141,9 @@ export class DroneModel {
     });
 
     // ---- 1. Sculpted Central Fuselage ----
-    const coreH = isDucted ? 0.072 : isMini ? 0.068 : 0.056;
-    const coreW = isDucted ? 0.135 : isMini ? 0.125 : 0.14;
-    const coreL = isDucted ? 0.29 : isMini ? 0.27 : 0.28;
+    const coreH = isAvata1 ? 0.088 : isDucted ? 0.072 : isMini ? 0.068 : 0.056;
+    const coreW = isAvata1 ? 0.142 : isDucted ? 0.135 : isMini ? 0.125 : 0.14;
+    const coreL = isAvata1 ? 0.275 : isDucted ? 0.29 : isMini ? 0.27 : 0.28;
 
     // Lower chassis belly
     const belly = new THREE.Mesh(
@@ -210,12 +211,16 @@ export class DroneModel {
       }
     }
 
-    // Rear slide-in Intelligent Flight Battery Pack + 4 live green DJI charge-bar LEDs!
+    // Rear slide-in Intelligent Flight Battery Pack (Avata 1 has iconic top-mounted battery hump!)
     const battPack = new THREE.Mesh(
       new THREE.BoxGeometry(coreW * 0.76, coreH * 0.85, 0.115),
       profile === 'fpv5' ? darkTrimMat : carbonMat
     );
-    battPack.position.set(0, profile === 'fpv5' ? coreH * 0.95 : coreH * 0.16, coreL * 0.24);
+    battPack.position.set(
+      0,
+      profile === 'fpv5' ? coreH * 0.95 : isAvata1 ? coreH * 0.56 : coreH * 0.16,
+      isAvata1 ? coreL * 0.14 : coreL * 0.24
+    );
     battPack.castShadow = true;
     this.airframeRoot.add(battPack);
 
@@ -323,11 +328,12 @@ export class DroneModel {
       arm.castShadow = true;
       this.airframeRoot.add(arm);
 
-      // Iconic Cinewhoop Ducted Prop Guard Shrouds for Avata 2 & Neo!
+      // Iconic Cinewhoop Ducted Prop Guard Shrouds (taller full-height guards on Avata 1st Gen!)
       if (isDucted) {
         const ductR = propRadius + 0.015;
+        const ductH = isAvata1 ? 0.064 : 0.048;
         const ductWall = new THREE.Mesh(
-          new THREE.CylinderGeometry(ductR, ductR * 0.96, 0.048, 28, 1, true),
+          new THREE.CylinderGeometry(ductR, ductR * 0.96, ductH, 28, 1, true),
           new THREE.MeshStandardMaterial({
             color: 0x3b424d,
             roughness: 0.42,

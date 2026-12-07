@@ -54,6 +54,7 @@ const BUTTON_ITEMS: Array<{ key: keyof ButtonBindings; label: string }> = [
   { key: 'reset', label: 'Reset Drone (C1)' },
   { key: 'cameraToggle', label: 'Switch View (FPV/Chase/LOS · Rec)' },
   { key: 'quickFlip', label: 'Easy-ACRO Flip' },
+  { key: 'drift180', label: 'Easy-ACRO 180° Drift (Avata 2)' },
   { key: 'turtleFlip', label: 'Turtle Flip (After Crash)' },
   { key: 'modeNormal', label: 'Flight Mode → NORMAL (N)' },
   { key: 'modeSport', label: 'Flight Mode → SPORT (S)' },
@@ -144,14 +145,23 @@ export class CalibrationModal {
             const step = WIZARD_STEPS[this.wizardStepIndex];
             const inverted = bestSignedDelta < 0;
             const cfg = this.controller.getConfig();
+            const baseVal = this.listeningAxisBaseline[bestAxis] ?? 0;
+            const safeCenter =
+              step.channel === 'throttle' && !cfg.throttleSelfCentering
+                ? 0
+                : Math.abs(baseVal) < 0.35
+                  ? baseVal
+                  : 0;
             this.controller.setConfig({
               ...cfg,
               preset: 'custom',
               axes: {
                 ...cfg.axes,
                 [step.channel]: {
-                  ...cfg.axes[step.channel],
                   axisIndex: bestAxis,
+                  min: -1,
+                  center: safeCenter,
+                  max: 1,
                   inverted,
                 },
               },
@@ -194,14 +204,23 @@ export class CalibrationModal {
         const cfg = this.controller.getConfig();
         const ch = this.listeningAxis;
         const autoInvert = ch !== 'modeSwitch' ? bestSignedDelta < 0 : false;
+        const baseVal = this.listeningAxisBaseline[bestAxis] ?? 0;
+        const safeCenter =
+          ch === 'throttle' && !cfg.throttleSelfCentering
+            ? 0
+            : Math.abs(baseVal) < 0.35
+              ? baseVal
+              : 0;
         this.controller.setConfig({
           ...cfg,
           preset: 'custom',
           axes: {
             ...cfg.axes,
             [ch]: {
-              ...cfg.axes[ch],
               axisIndex: bestAxis,
+              min: -1,
+              center: safeCenter,
+              max: 1,
               inverted: autoInvert,
             },
           },
@@ -421,7 +440,10 @@ export class CalibrationModal {
               <h2>DJI Controller Calibration &amp; Mapping</h2>
               <div data-live="gp-status" style="font-size:12px;color:#94a3b8;margin-top:4px;">Checking controller...</div>
             </div>
-            <button class="primary-btn" id="cal-close">Done</button>
+            <div style="display:flex;gap:8px;">
+              <button class="secondary-btn" id="cal-factory-reset" title="Reset all axes, centers, min/max &amp; buttons back to factory defaults">Full Factory Reset</button>
+              <button class="primary-btn" id="cal-close">Done</button>
+            </div>
           </div>
 
           ${
@@ -496,6 +518,7 @@ export class CalibrationModal {
                 <button class="${recording ? 'primary-btn' : 'secondary-btn'}" id="cal-minmax-btn">
                   ${recording ? 'Finish &amp; Save Min/Max' : 'Record Min / Max'}
                 </button>
+                <button class="secondary-btn" id="cal-reset-sticks-btn" title="Fix corrupted stick ranges/centers without erasing your RTH &amp; Mode Switch buttons">Reset Sticks (Keep Buttons)</button>
               </div>
               <div style="font-size:11px;color:#94a3b8;line-height:1.45;">
                 ${
@@ -678,6 +701,21 @@ export class CalibrationModal {
 
   private attachEvents(): void {
     this.root.querySelector('#cal-close')?.addEventListener('click', () => this.close());
+    this.root.querySelector('#cal-factory-reset')?.addEventListener('click', () => {
+      this.controller.factoryResetAll();
+      this.wizardStepIndex = -1;
+      this.listeningAxis = null;
+      this.listeningButton = null;
+      this.statusBanner = 'Factory reset complete! All stick ranges, centers & buttons restored to clean defaults.';
+      this.render();
+    });
+    this.root.querySelector('#cal-reset-sticks-btn')?.addEventListener('click', () => {
+      this.controller.resetSticksKeepButtons();
+      this.wizardStepIndex = -1;
+      this.listeningAxis = null;
+      this.statusBanner = 'Stick axes, centers & min/max reset to clean defaults (your RTH & N/S/M button bindings were preserved!).';
+      this.render();
+    });
     this.root.querySelector('#cal-backdrop')?.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).id === 'cal-backdrop') this.close();
     });

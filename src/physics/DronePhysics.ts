@@ -15,7 +15,7 @@ const DRONE_RADIUS = 0.26;
 const DRONE_HALF_HEIGHT = 0.12;
 const FIXED_DT = 1 / 240;
 
-export type QuickTrickType = 'frontflip' | 'backflip' | 'roll_left' | 'roll_right';
+export type QuickTrickType = 'frontflip' | 'backflip' | 'roll_left' | 'roll_right' | 'drift_180';
 
 export interface PhysicsStepResult {
   justCrashed: boolean;
@@ -179,11 +179,35 @@ export class DronePhysics {
 
   public triggerQuickTrick(type: QuickTrickType): boolean {
     const s = this.state;
-    if (s.crashed || s.grounded || s.position.y < 1.8) return false;
+    const minAlt = type === 'drift_180' ? 0.65 : 1.8;
+    if (s.crashed || s.grounded || s.position.y < minAlt) return false;
     if (this.activeTrick) return false;
 
     s.rthActive = false;
     s.rthPhase = 'idle';
+
+    if (type === 'drift_180') {
+      // DJI Avata 2 Easy-ACRO 180° Drift: carry forward slide momentum while whipping 180° yaw!
+      const horizSpeed = Math.hypot(s.velocity.x, s.velocity.z);
+      if (horizSpeed < 5.5) {
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(s.quaternion);
+        fwd.y = 0;
+        if (fwd.lengthSq() > 0.001) {
+          fwd.normalize();
+          s.velocity.x = fwd.x * 7.5;
+          s.velocity.z = fwd.z * 7.5;
+        }
+      }
+      this.activeTrick = {
+        type,
+        elapsed: 0,
+        duration: 0.66,
+        startQuat: s.quaternion.clone(),
+        axis: new THREE.Vector3(0, 1, 0),
+        direction: 1,
+      };
+      return true;
+    }
 
     // Give a realistic upward pop before executing a crisp 360° rotation
     s.velocity.y = Math.max(s.velocity.y + 3.6, 4.2);
@@ -686,8 +710,33 @@ export class DronePhysics {
 
     trick.elapsed += dt;
     const u = Math.min(1, trick.elapsed / trick.duration);
-    // Smooth ease-in-out 360° flip/roll curve
+    // Smooth ease-in-out curve
     const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+
+    if (trick.type === 'drift_180') {
+      // Smooth 180° yaw spin around world Y + dynamic 26° cinematic roll bank while drifting on momentum!
+      const yawAngle = trick.direction * Math.PI * eased;
+      const bankRoll = Math.sin(u * Math.PI) * THREE.MathUtils.degToRad(26) * trick.direction;
+      const startEuler = new THREE.Euler().setFromQuaternion(trick.startQuat, 'YXZ');
+      this.tmpEuler.set(startEuler.x * (1 - u), startEuler.y + yawAngle, bankRoll, 'YXZ');
+      s.quaternion.setFromEuler(this.tmpEuler);
+
+      // Hold altitude smoothly & preserve horizontal drift momentum (low drag glide!)
+      s.velocity.y *= 1 - Math.min(1, dt * 6.0);
+      s.velocity.x *= 1 - 0.55 * dt;
+      s.velocity.z *= 1 - 0.55 * dt;
+
+      s.angularVelocity.set(0, (Math.PI / trick.duration) * trick.direction, 0);
+
+      if (u >= 1) {
+        this.activeTrick = null;
+        this.tmpEuler.setFromQuaternion(s.quaternion, 'YXZ');
+        this.targetYawRad = this.tmpEuler.y;
+        s.angularVelocity.set(0, 0, 0);
+      }
+      return 0.54;
+    }
+
     const angle = trick.direction * Math.PI * 2 * eased;
 
     this.tmpDeltaQ.setFromAxisAngle(trick.axis, angle);

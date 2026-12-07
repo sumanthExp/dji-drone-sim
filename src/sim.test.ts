@@ -512,4 +512,27 @@ describe('Weather & ND Filter optical exposure + gimbal dial in Acro', () => {
     expect(physics.state.grounded).toBe(false);
     expect(physics.state.position.y).toBeGreaterThan(2.0);
   });
+
+  it('executes DJI Avata 2 Easy-ACRO 180° Drift while carrying forward momentum and holding altitude', () => {
+    const physics = new DronePhysics(undefined, 'avata2');
+    physics.setFlightMode('normal');
+    physics.armMotors();
+    physics.state.position.set(0, 5.0, 0);
+    physics.state.velocity.set(0, 0, -10.0); // flying fast forward (-Z)
+    physics.state.grounded = false;
+
+    const rates = { rollMaxDegPerSec: 670, pitchMaxDegPerSec: 670, yawMaxDegPerSec: 500, expo: 0.3 };
+    expect(physics.triggerQuickTrick('drift_180')).toBe(true);
+
+    for (let i = 0; i < 45; i++) {
+      physics.step(1 / 60, makeInput(), calmEnv, rates, []);
+    }
+    expect(physics.isPerformingTrick()).toBe(false);
+    // Heading rotated ~180° (nose now points +Z instead of -Z!)
+    const forwardAfter = new THREE.Vector3(0, 0, -1).applyQuaternion(physics.state.quaternion);
+    expect(forwardAfter.z).toBeGreaterThan(0.95);
+    // Kept drifting along -Z momentum and stayed near 5m altitude!
+    expect(physics.state.position.z).toBeLessThan(-4.0);
+    expect(Math.abs(physics.state.position.y - 5.0)).toBeLessThan(0.5);
+  });
 });

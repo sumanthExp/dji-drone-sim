@@ -50,6 +50,7 @@ export interface ButtonBindings {
   gimbalDown: DigitalTrigger;
   gimbalSnap: DigitalTrigger;
   quickFlip: DigitalTrigger;
+  drift180: DigitalTrigger;
   turtleFlip: DigitalTrigger;
   modeNormal: DigitalTrigger;
   modeSport: DigitalTrigger;
@@ -101,7 +102,7 @@ export interface ControlInput {
 export type TimeOfDay = 'golden' | 'daylight' | 'sunset';
 export type WeatherCondition = 'bright_sun' | 'partly_cloudy' | 'overcast' | 'rain' | 'snow';
 export type NdFilterType = 'none' | 'nd8' | 'nd16' | 'nd32' | 'nd64';
-export type DroneProfileId = 'avata2' | 'neo' | 'mini4pro' | 'fpv5';
+export type DroneProfileId = 'avata' | 'avata2' | 'neo' | 'mini4pro' | 'fpv5';
 
 export interface EnvironmentSettings {
   droneProfile: DroneProfileId;

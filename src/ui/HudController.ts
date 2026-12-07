@@ -32,6 +32,7 @@ export interface HudCallbacks {
   onArmMotors: () => void;
   onTurtleFlip: () => void;
   onQuickFlip: () => void;
+  onDrift180: () => void;
   onTogglePause: () => void;
   onOpenCalibration: () => void;
   onOpenCineAcademy: () => void;
@@ -227,6 +228,7 @@ export class HudController {
         <div class="hud-topbar">
           <div class="hud-group hud-interactive">
             <select class="hud-select" id="hud-profile" title="Real DJI Drone Physics Profile">
+              <option value="avata">DJI Avata (1st Gen)</option>
               <option value="avata2">DJI Avata 2</option>
               <option value="neo">DJI Neo</option>
               <option value="mini4pro">DJI Mini 4 Pro</option>
@@ -261,6 +263,7 @@ export class HudController {
               <span id="hud-ctrl-label">Keyboard</span>
             </button>
             <button class="hud-btn" id="hud-flip-btn" title="Easy ACRO Flip (F=Front, G=Back, V=Roll)">Flip</button>
+            <button class="hud-btn" id="hud-drift-btn" title="DJI Avata 2 Easy-ACRO 180° Drift (B)">180° Drift</button>
             <button class="hud-btn" id="hud-rth-btn" title="Return to Home (H)">RTH</button>
             <button class="hud-btn" id="hud-reset-btn" title="Reset Drone (R)">Reset</button>
             <button class="hud-btn" id="hud-pause-btn" title="Pause (P)">Pause</button>
@@ -619,6 +622,7 @@ export class HudController {
     });
 
     this.root.querySelector('#hud-flip-btn')?.addEventListener('click', () => this.callbacks.onQuickFlip());
+    this.root.querySelector('#hud-drift-btn')?.addEventListener('click', () => this.callbacks.onDrift180());
     this.elRthBtn.addEventListener('click', () => this.callbacks.onToggleRTH());
     this.root.querySelector('#hud-rth-cancel')?.addEventListener('click', () => this.callbacks.onToggleRTH());
     this.root.querySelector('#hud-arm-btn')?.addEventListener('click', () => this.callbacks.onArmMotors());

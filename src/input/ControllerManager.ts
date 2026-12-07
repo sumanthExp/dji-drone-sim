@@ -44,7 +44,7 @@ export interface ActionEvents {
   armToggle: boolean;
   pause: boolean;
   turtleFlip: boolean;
-  quickFlip: 'frontflip' | 'backflip' | 'roll_left' | 'roll_right' | null;
+  quickFlip: 'frontflip' | 'backflip' | 'roll_left' | 'roll_right' | 'drift_180' | null;
   modeSelect: FlightMode | null;
   brakePressed: boolean;
 }
@@ -72,6 +72,7 @@ function defaultButtons(overrides: Partial<ButtonBindings> = {}): ButtonBindings
     gimbalDown: { type: 'none' },
     gimbalSnap: { type: 'none' },
     quickFlip: { type: 'none' },
+    drift180: { type: 'none' },
     turtleFlip: { type: 'none' },
     modeNormal: { type: 'none' },
     modeSport: { type: 'none' },
@@ -533,6 +534,42 @@ export class ControllerManager {
   }
 
   // ---- Calibration Helpers ----
+  public resetSticksKeepButtons(): void {
+    const snap = this.getGamepadSnapshot();
+    const basePreset: ControllerPresetId =
+      this.config.preset !== 'custom'
+        ? this.config.preset
+        : snap.connected && snap.mapping === 'standard'
+          ? 'dji_fpv_rc3_std'
+          : snap.connected && snap.id.toLowerCase().includes('rc 2')
+            ? 'dji_fpv_rc2'
+            : 'dji_fpv_rc3';
+    const fresh = createPresetConfig(basePreset, this.config.stickMode);
+    this.setConfig({
+      ...this.config,
+      preset: basePreset,
+      axes: fresh.axes,
+      throttleSelfCentering: fresh.throttleSelfCentering,
+    });
+  }
+
+  public factoryResetAll(): void {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    const snap = this.getGamepadSnapshot();
+    const idLower = snap.id.toLowerCase();
+    const preset: ControllerPresetId =
+      snap.connected && snap.mapping === 'standard'
+        ? 'dji_fpv_rc3_std'
+        : snap.connected && (idLower.includes('controller 2') || idLower.includes('rc 2') || idLower.includes('rc2'))
+          ? 'dji_fpv_rc2'
+          : 'dji_fpv_rc3';
+    this.setConfig(createPresetConfig(preset, 'mode2'));
+  }
+
   public captureCenters(): boolean {
     const snap = this.getGamepadSnapshot();
     if (!snap.connected) return false;
@@ -546,11 +583,13 @@ export class ControllerManager {
     for (const ch of channels) {
       const cal = next.axes[ch];
       if (cal.axisIndex >= 0 && cal.axisIndex < snap.axes.length) {
+        const raw = snap.axes[cal.axisIndex];
         // For non-centering manual throttle, keep center at midpoint of min/max
         if (ch === 'throttle' && !next.throttleSelfCentering) {
           next.axes[ch] = { ...cal, center: (cal.min + cal.max) * 0.5 };
-        } else {
-          next.axes[ch] = { ...cal, center: snap.axes[cal.axisIndex] };
+        } else if (Math.abs(raw) < 0.45) {
+          // Guard against corrupting center when a stick is accidentally held to the edge!
+          next.axes[ch] = { ...cal, center: raw };
         }
       }
     }
@@ -752,7 +791,9 @@ export class ControllerManager {
           ? 'backflip'
           : this.keyJustPressed.has('KeyV')
             ? 'roll_right'
-            : null,
+            : this.keyJustPressed.has('KeyB')
+              ? 'drift_180'
+              : null,
       modeSelect: null,
       brakePressed: this.keysPressed.has('Space'),
     };
@@ -778,6 +819,7 @@ export class ControllerManager {
       if (checkRising('gimbalSnap')) actions.gimbalSnap = true;
       if (checkRising('pause')) actions.pause = true;
       if (checkRising('quickFlip')) actions.quickFlip = 'frontflip';
+      if (checkRising('drift180')) actions.quickFlip = 'drift_180';
       if (checkRising('turtleFlip')) actions.turtleFlip = true;
       if (checkRising('modeNormal')) actions.modeSelect = 'normal';
       if (checkRising('modeSport')) actions.modeSelect = 'sport';

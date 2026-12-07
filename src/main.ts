@@ -32,11 +32,11 @@ import {
   WEATHER_LABELS,
 } from './world/WeatherAndOptics';
 
-const ENV_STORAGE_KEY = 'dji_drone_sim_env_v7';
+const ENV_STORAGE_KEY = 'dji_drone_sim_env_v8';
 
 function loadEnvSettings(): EnvironmentSettings {
   const defaults: EnvironmentSettings = {
-    droneProfile: 'avata2',
+    droneProfile: 'avata',
     timeOfDay: 'golden',
     weather: 'partly_cloudy',
     ambientTempC: 21,
@@ -194,6 +194,13 @@ class DroneSimulatorApp {
           this.hud.showToast('360° FLIP!', 'Switch to ACRO (4) for free manual flips on sticks');
         } else {
           this.hud.showToast('CLIMB HIGHER TO FLIP', 'Climb above 2m (or switch to ACRO mode for free flips)');
+        }
+      },
+      onDrift180: () => {
+        if (this.physics.triggerQuickTrick('drift_180')) {
+          this.hud.showToast('180° DRIFT!', 'Avata 2 Easy-ACRO drift · Fly past a subject & spin 180°');
+        } else {
+          this.hud.showToast('TAKE OFF TO DRIFT', 'Fly above 0.7m first, then press B or 180° Drift');
         }
       },
       onTogglePause: () => {
@@ -370,6 +377,7 @@ class DroneSimulatorApp {
 
     const profileParam = q.get('profile');
     if (
+      profileParam === 'avata' ||
       profileParam === 'avata2' ||
       profileParam === 'neo' ||
       profileParam === 'mini4pro' ||
@@ -794,10 +802,18 @@ class DroneSimulatorApp {
           backflip: 'BACKFLIP!',
           roll_left: 'BARREL ROLL LEFT!',
           roll_right: 'BARREL ROLL!',
+          drift_180: '180° DRIFT!',
         };
-        this.hud.showToast(names[actions.quickFlip], 'Use ACRO (4) for free manual stick flips');
+        const sub =
+          actions.quickFlip === 'drift_180'
+            ? 'Avata 2 Easy-ACRO drift · Gliding 180° past subject'
+            : 'Use ACRO (4) for free manual stick flips';
+        this.hud.showToast(names[actions.quickFlip], sub);
       } else {
-        this.hud.showToast('CLIMB ABOVE 2m TO FLIP', 'Need altitude clearance first');
+        this.hud.showToast(
+          actions.quickFlip === 'drift_180' ? 'TAKE OFF TO DRIFT' : 'CLIMB ABOVE 2m TO FLIP',
+          'Need altitude clearance first'
+        );
       }
     }
     if (actions.rth) {
